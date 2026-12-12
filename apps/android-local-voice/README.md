@@ -4,6 +4,7 @@ Piper Plus 1.13、Piper Plus 2.0.1、VOICEVOX:ずんだもん、sanoTTS-jp、Poc
 
 - [統合内容・ビルド前提・検証範囲](docs/ANDROID_INTEGRATION.md)
 - [スマホ単体の会話](docs/PHONE_MODE.md)
+- [押して話すときの日本語逐次認識](docs/PTT_VOSK.md)・[終了操作から応答までの測定](docs/PTT_LATENCY.md)
 - [声の録音](docs/REFERENCE_RECORDING.md)・[保存録音の削除](docs/RECORDING_DELETION.md)
 - [Pocketの準備](docs/POCKET.md)・[本人の参照音声](docs/POCKET_REFERENCE_VOICES.md)・[標準10音声](docs/POCKET_PRESETS.md)
 - [Piperの再ビルド](docs/PIPER_REBUILD.md)・[Piper 2](docs/PIPER2_EVALUATION.md)・[VOICEVOX](docs/VOICEVOX.md)・[sanoTTS](docs/SANO.md)
