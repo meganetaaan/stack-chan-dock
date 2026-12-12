@@ -128,6 +128,7 @@ dependencies {
     implementation(libs.runanywhere.llamacpp)
     implementation(libs.litert.lm)
     implementation(libs.webrtc.vad)
+    implementation("com.alphacephei:vosk-android:0.3.75")
     implementation(libs.usb.serial)
     implementation(libs.compose.icons.lucide)
     implementation(libs.mcp.kotlin.client)

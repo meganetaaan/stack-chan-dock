@@ -67,6 +67,9 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         else { viewModel.updateMicrophonePermission(true); viewModel.startReferenceRecording() }
     }
+    val pttPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importPttModel)
+    }
     val modelPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let(viewModel::importPiperModel) }
@@ -85,6 +88,8 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
         state = state,
         onGemmaModelSelected = viewModel::selectGemmaModel,
         onPrepareModels = viewModel::prepareModels,
+        onPickPttModel = { pttPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+        onSelectPttRecognizer = viewModel::selectPttRecognizer,
         onPickPiperModel = { modelPicker.launch(arrayOf("application/octet-stream", "*/*")) },
         onPickPiperConfig = { configPicker.launch(arrayOf("application/json", "text/json", "*/*")) },
         onPickDictionary = { dictionaryPicker.launch(null) },
@@ -97,6 +102,7 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
         onStopConversation = viewModel::stopConversation,
         onStartPushToTalk = { start(false) },
         onStopPushToTalk = viewModel::stopPushToTalkAndProcess,
+        onConversationPageVisible = viewModel::onConversationPageVisible,
         onRetryUsbConnection = viewModel::retryUsbConnection,
         onSaveMcpProfile = viewModel::saveMcpProfile,
         onDeleteMcpProfile = viewModel::deleteMcpProfile,

@@ -193,11 +193,17 @@ class RealtimeSessionController(
     private suspend fun handleEventFrame(frame: StackChanFrame) {
         val ready = transport.state.value as? StackChanUsbState.Ready ?: return
         if (!ready.capabilities.hasStackChanCapability(StackChanCapabilities.EVENT)) return
+        if (frame.connectionGeneration != ready.generation) return
         try {
             synchronized(decoderLock) { decoder.push(frame) }?.let { payload ->
                 when (val routed = StackChanApplicationEventCodec.route(payload)) {
                     is RoutedStackChanEvent.RawRealtime -> handleRealtimeEvent(routed.value)
                     is RoutedStackChanEvent.Conversation -> handleConversationRequest(routed.request)
+                    is RoutedStackChanEvent.Ptt -> {
+                        if (ready.capabilities.hasStackChanCapability(StackChanCapabilities.PTT)) {
+                            conversationCommands.onPtt(routed.command, frame.receivedNs, ready.generation)
+                        }
+                    }
                     RoutedStackChanEvent.Malformed,
                     RoutedStackChanEvent.UnsupportedApplication,
                     -> Unit

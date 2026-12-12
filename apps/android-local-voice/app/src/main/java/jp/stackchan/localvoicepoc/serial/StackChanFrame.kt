@@ -11,6 +11,9 @@ data class StackChanFrame(
     val flags: Int = 0,
     val payload: ByteArray = byteArrayOf(),
     val streamId: Int = 0,
+    // Receive metadata only. Never encoded on the wire.
+    val receivedNs: Long = 0,
+    val connectionGeneration: Long = 0,
 ) {
     enum class Type(val wireValue: Int) {
         CONTROL(0),

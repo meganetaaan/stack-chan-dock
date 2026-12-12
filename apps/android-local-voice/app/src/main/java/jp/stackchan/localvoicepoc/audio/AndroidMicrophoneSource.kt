@@ -29,8 +29,10 @@ class AndroidMicrophoneSource(
     private val lock = Any()
     private var active: Capture? = null
 
+    override fun chunks() = pttChunks { false }
+
     @SuppressLint("MissingPermission")
-    override fun chunks(): Flow<ByteArray> = callbackFlow {
+    override fun pttChunks(released: () -> Boolean): Flow<ByteArray> = callbackFlow {
         val capture = Capture()
         synchronized(lock) { check(active == null) { "Microphone is already active" }; active = capture }
         try {
@@ -38,7 +40,10 @@ class AndroidMicrophoneSource(
             val minimum = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minimum > 0) { "マイクを利用できません" }
             synchronized(lock) {
-                check(!capture.stopped.get())
+                if (released() || capture.stopped.get()) {
+                    close()
+                    return@callbackFlow
+                }
                 val recorder = AudioRecord.Builder()
                     .setAudioSource(audioSource)
                     .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
@@ -55,8 +60,8 @@ class AndroidMicrophoneSource(
                     while (isActive && !capture.stopped.get()) {
                         val count = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                         when {
-                            capture.stopped.get() -> break
                             count > 0 -> trySendBlocking(buffer.copyOf(count)).getOrThrow()
+                            capture.stopped.get() -> break
                             count < 0 -> error("マイクとの接続が切れました")
                         }
                     }

@@ -10,6 +10,10 @@ interface PcmAudioSource {
     /** A fresh, cold stream for each listening cycle. */
     fun chunks(): Flow<ByteArray>
 
+    fun pttChunks(released: () -> Boolean): Flow<ByteArray> = chunks()
+
+    fun finishInput() = stop()
+
     /** Stops the active capture immediately. Safe to call repeatedly. */
     fun stop()
 }

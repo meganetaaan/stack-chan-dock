@@ -49,6 +49,7 @@ import androidx.core.net.toUri
 import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -142,6 +143,9 @@ fun StackChanScreen(
     onPreviewVoice: () -> Unit = {},
     onStopVoicePreview: () -> Unit = {},
     onDiagnoseVoicevox: () -> Unit = {},
+    onConversationPageVisible: (Boolean) -> Unit = {},
+    onPickPttModel: () -> Unit = {},
+    onSelectPttRecognizer: (Boolean) -> Unit = {},
 ) {
     var page by rememberSaveable { mutableStateOf(AppPage.CONVERSATION) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -177,6 +181,8 @@ fun StackChanScreen(
             onOpenReferenceRecording = onOpenReferenceRecording,
             onGemmaModelSelected = onGemmaModelSelected,
             onPrepareModels = onPrepareModels,
+            onPickPttModel = onPickPttModel,
+            onSelectPttRecognizer = onSelectPttRecognizer,
             onPickPiperModel = onPickPiperModel,
             onPickPiperConfig = onPickPiperConfig,
             onPickDictionary = onPickDictionary,
@@ -203,10 +209,17 @@ fun StackChanScreen(
             onDiagnoseVoicevox = onDiagnoseVoicevox,
         )
     } else {
+        DisposableEffect(Unit) {
+            onConversationPageVisible(true)
+            onDispose { onConversationPageVisible(false) }
+        }
         ConversationScreen(
             state = state,
             onAudioModeSelected = onAudioModeSelected,
-            onOpenSettings = { page = AppPage.SETTINGS },
+            onOpenSettings = {
+                onConversationPageVisible(false)
+                page = AppPage.SETTINGS
+            },
             onAutomaticModeChanged = onAutomaticModeChanged,
             onStartAutomatic = onStartAutomatic,
             onStopConversation = onStopConversation,
@@ -666,6 +679,8 @@ private fun ConversationControlBar(
 @Composable
 private fun SettingsScreen(
     state: MainUiState,
+    onPickPttModel: () -> Unit,
+    onSelectPttRecognizer: (Boolean) -> Unit,
     onBack: () -> Unit,
     onImportReferenceEncoder: () -> Unit = {},
     onCreateReferenceVoice: (String) -> Unit = {},
@@ -738,6 +753,26 @@ private fun SettingsScreen(
                         onClick = onPrepareModels,
                     ) { Text("選択したモデルを準備") }
                     GemmaInformationLinks(state.selectedGemmaModel)
+                }
+            }
+            item {
+                SettingsSection("押して話すときの音声認識") {
+                    StatusRow("認識方式", if (state.voskEnabled) "Vosk 日本語（逐次）" else "Whisper（一括）")
+                    if (state.voskInstalled) {
+                        OutlinedButton(
+                            enabled = state.canStartModelMutation,
+                            onClick = { onSelectPttRecognizer(!state.voskEnabled) },
+                        ) { Text(if (state.voskEnabled) "Whisper に戻す" else "Vosk を使う") }
+                    } else {
+                        val links = LocalUriHandler.current
+                        Text("録音中から認識します。公式の日本語モデル（約 50 MB、Apache 2.0）を取り込むと使えます。")
+                        TextButton(onClick = {
+                            links.openUri("https://alphacephei.com/vosk/models/${jp.stackchan.localvoicepoc.speech.PttModel.NAME}.zip")
+                        }) { Text("公式 ZIP をダウンロード") }
+                        OutlinedButton(enabled = state.canStartModelMutation, onClick = onPickPttModel) {
+                            Text("日本語 ZIP を取り込む")
+                        }
+                    }
                 }
             }
             item { HorizontalDivider() }
@@ -1255,7 +1290,7 @@ private fun conversationAction(state: MainUiState): ConversationAction = when {
         LucideR.drawable.lucide_ic_mic,
         state.pipelineReady || state.canRequestMicrophone,
     )
-    state.phase == ConversationPhase.RECORDING -> ConversationAction(
+    state.phase == ConversationPhase.RECORDING && !state.physicalPtt -> ConversationAction(
         ConversationActionKind.FINISH_RECORDING,
         "応答する",
         LucideR.drawable.lucide_ic_message_circle,

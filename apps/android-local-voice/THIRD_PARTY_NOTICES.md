@@ -1,5 +1,11 @@
 # Third-party components
 
+The [optional Japanese PTT recognizer](docs/PTT_VOSK.md) uses the following runtimes, packaged even without a model. The Apache License 2.0 text is included in `assets/sano-notices/Apache-2.0.txt`.
+
+- [Vosk Android 0.3.75](https://repo.maven.apache.org/maven2/com/alphacephei/vosk-android/0.3.75/), Alpha Cephei Inc., Apache-2.0.
+- [JNA 5.18.1](https://github.com/java-native-access/jna/blob/5.18.1/LICENSE), Apache-2.0 option.
+- [vosk-model-small-ja-0.22](https://alphacephei.com/vosk/models), Apache-2.0. Imported separately in Settings.
+
 VOICEVOX selectable TTS adds the following components; original notices are retained in `app/src/main/assets/voicevox-notices/` and dictionary COPYING is preserved on installation:
 
 - VOICEVOX Core Java/Android 0.17.0: MIT; official `java_packages.zip`.

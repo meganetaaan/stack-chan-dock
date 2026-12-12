@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import jp.stackchan.localvoicepoc.diagnostics.PttTrace
 
 class AndroidPcmAudioSink(private val timing: TtsTiming? = null) : PcmAudioSink {
     private val lock = Any()
@@ -83,7 +84,10 @@ class AndroidPcmAudioSink(private val timing: TtsTiming? = null) : PcmAudioSink 
                 AudioTrack.WRITE_BLOCKING,
             )
             if (written <= 0) throw IllegalStateException("AudioTrack.write failed: $written")
-            if (firstWrite && offset == 0) timing?.event("firstWriteReturn")
+            if (firstWrite && offset == 0) {
+                currentCoroutineContext()[PttTrace]?.queuedNs = System.nanoTime()
+                timing?.event("firstWriteReturn")
+            }
             observePlayback(local)
             synchronized(lock) {
                 if (track === local) framesWritten += written

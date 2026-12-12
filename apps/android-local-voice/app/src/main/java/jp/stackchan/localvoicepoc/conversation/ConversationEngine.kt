@@ -6,11 +6,13 @@ import jp.stackchan.localvoicepoc.audio.PcmAudioSource
 import jp.stackchan.localvoicepoc.diagnostics.RecognitionCapture
 import jp.stackchan.localvoicepoc.diagnostics.RecognitionCaptureStore
 import jp.stackchan.localvoicepoc.diagnostics.RecognitionCaptureTrigger
+import jp.stackchan.localvoicepoc.diagnostics.PttTrace
 import jp.stackchan.localvoicepoc.model.DialogueMessage
 import jp.stackchan.localvoicepoc.model.GenerationRequest
 import jp.stackchan.localvoicepoc.model.LocalLanguageModel
 import jp.stackchan.localvoicepoc.piper.SpeechSynthesizer
 import jp.stackchan.localvoicepoc.speech.LocalSpeechRecognizer
+import jp.stackchan.localvoicepoc.speech.PttRecognizer
 import jp.stackchan.localvoicepoc.util.Pcm
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -32,7 +34,10 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -44,6 +49,9 @@ class ConversationEngine(
     private val languageModel: LocalLanguageModel,
     private val recognitionCaptureStore: RecognitionCaptureStore? = null,
     private val endpointDetectorFactory: () -> SpeechEndpointDetector = { EndpointDetector() },
+    private val pttRecognizer: PttRecognizer? = null,
+    private val batchPtt: () -> Boolean = { false },
+    private val reportPtt: (String) -> Unit = {},
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -56,10 +64,8 @@ class ConversationEngine(
     val events: SharedFlow<ConversationEvent> = mutableEvents.asSharedFlow()
 
     @Volatile private var sessionJob: Job? = null
-    @Volatile private var pushToTalkJob: Job? = null
-    @Volatile private var pushToTalkBuffer: ByteArrayOutputStream? = null
-
-    private val processingPushToTalk = AtomicBoolean(false)
+    @Volatile private var ptt: PttTrace? = null
+    val hasSession get() = sessionJob != null
 
     suspend fun switchAudio(source: PcmAudioSource, sink: PcmAudioSink) {
         stop()
@@ -68,10 +74,11 @@ class ConversationEngine(
         audioSink = sink
     }
 
+    @Synchronized
     fun startAutomatic() {
         check(!closeRequested.get()) { "ConversationEngineは終了済みです" }
-        check(sessionJob?.isActive != true) { "A conversation session is already running" }
-        check(pushToTalkJob?.isActive != true) { "Push-to-talk recording is already running" }
+        check(ptt == null) { "Push-to-talk recording is already running" }
+        check(sessionJob == null) { "A conversation session is already running" }
         check(synthesizer.isLoaded) { "音声の準備ができていません" }
         check(languageModel.isLoaded) { "会話モデルの準備ができていません" }
 
@@ -99,92 +106,88 @@ class ConversationEngine(
         }
     }
 
-    fun startPushToTalk() {
+    @Synchronized
+    fun startPushToTalk(remoteStartNs: Long? = null) {
         check(!closeRequested.get()) { "ConversationEngineは終了済みです" }
-        check(sessionJob?.isActive != true) { "Automatic conversation is running" }
-        check(pushToTalkJob?.isActive != true) { "Push-to-talk recording is already running" }
+        check(sessionJob == null) { "A conversation session is already running" }
         check(synthesizer.isLoaded) { "音声の準備ができていません" }
         check(languageModel.isLoaded) { "会話モデルの準備ができていません" }
 
-        val buffer = ByteArrayOutputStream()
-        pushToTalkBuffer = buffer
-        pushToTalkJob = scope.launch {
+        val trace = PttTrace(remoteStartNs)
+        ptt = trace
+        val job = scope.launch(trace, start = CoroutineStart.LAZY) {
             try {
-                emitPhase(ConversationPhase.CONNECTING)
-                var started = false
-                audioSource.chunks().collect { chunk ->
-                    if (!started) {
-                        started = true
-                        emitPhase(ConversationPhase.RECORDING)
-                    }
-                    check(buffer.size().toLong() + chunk.size <= audioSource.sampleRate * audioSource.bytesPerSample * 30L) { "録音は30秒以内にしてください" }
-                    buffer.write(chunk)
-                    mutableEvents.tryEmit(ConversationEvent.AudioLevel(Pcm.rms16Le(chunk)))
-                }
+                recordPushToTalk(trace)
             } catch (cancelled: CancellationException) {
+                trace.outcome = "cancelled"
                 throw cancelled
             } catch (error: Throwable) {
-                mutableEvents.emit(
-                    ConversationEvent.Failure(error.message ?: error::class.java.simpleName, error),
-                )
+                trace.outcome = "error"
+                mutableEvents.emit(ConversationEvent.Failure(error.message ?: error::class.java.simpleName, error))
             } finally {
                 audioSource.stop()
-                pushToTalkJob = null
                 withContext(NonCancellable) {
-                    if (!processingPushToTalk.get()) emitPhase(ConversationPhase.IDLE)
+                    reportPtt(trace.json(audioSink.usbOutput))
+                    synchronized(this@ConversationEngine) {
+                        ptt = null
+                        sessionJob = null
+                    }
+                    emitPhase(ConversationPhase.IDLE)
                 }
             }
+        }
+        sessionJob = job
+        job.start()
+    }
+
+    private suspend fun recordPushToTalk(trace: PttTrace) = coroutineScope {
+        emitPhase(ConversationPhase.CONNECTING)
+        val input = PttAudio(this, audioSource.sampleRate, trace, pttRecognizer, batchPtt())
+        try {
+            audioSource.pttChunks { trace.releaseNs != null }.collect { chunk ->
+                val first = trace.lastPcmNs == null
+                input.accept(chunk)
+                if (first && trace.releaseNs == null) emitPhase(ConversationPhase.RECORDING)
+                mutableEvents.tryEmit(ConversationEvent.AudioLevel(Pcm.rms16Le(chunk)))
+            }
+            if (trace.releaseNs == null) return@coroutineScope
+            if (input.tooShort) {
+                trace.outcome = "short"
+                mutableEvents.emit(ConversationEvent.Failure("録音が短すぎます。"))
+                return@coroutineScope
+            }
+            emitPhase(ConversationPhase.TRANSCRIBING)
+            val (audio, text) = input.finish()
+            currentCoroutineContext().ensureActive()
+            processUtterance(audio, RecognitionCaptureTrigger.PUSH_TO_TALK, text)
+        } finally {
+            input.cancel()
         }
     }
 
-    fun stopPushToTalkAndProcess() {
+    @Synchronized
+    fun stopPushToTalkAndProcess(releasedNs: Long = System.nanoTime()) {
         check(!closeRequested.get()) { "ConversationEngineは終了済みです" }
-        val recordingJob = pushToTalkJob ?: return
-        if (!processingPushToTalk.compareAndSet(false, true)) return
-        audioSource.stop()
-
-        sessionJob = scope.launch {
-            recordingJob.join()
-            val audio = pushToTalkBuffer?.toByteArray() ?: ByteArray(0)
-            pushToTalkBuffer = null
-            if (audio.size < audioSource.sampleRate * audioSource.bytesPerSample / 4) {
-                mutableEvents.emit(ConversationEvent.Failure("録音が短すぎます。"))
-                processingPushToTalk.set(false)
-                sessionJob = null
-                emitPhase(ConversationPhase.IDLE)
-                return@launch
-            }
-            try {
-                processUtterance(audio, RecognitionCaptureTrigger.PUSH_TO_TALK)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                mutableEvents.emit(
-                    ConversationEvent.Failure(error.message ?: error::class.java.simpleName, error),
-                )
-            } finally {
-                processingPushToTalk.set(false)
-                sessionJob = null
-                emitPhase(ConversationPhase.IDLE)
-            }
-        }
+        val trace = ptt ?: return
+        if (trace.releaseNs != null) return
+        trace.releaseNs = releasedNs
+        audioSource.finishInput()
     }
 
     suspend fun stop() {
-        val activePushToTalk = pushToTalkJob
         val activeSession = sessionJob
-        activePushToTalk?.cancel()
         activeSession?.cancel()
         audioSource.stop()
         synthesizer.cancel()
         languageModel.cancel()
         audioSink.abort()
-        activePushToTalk?.join()
         activeSession?.join()
-        pushToTalkJob = null
-        sessionJob = null
-        pushToTalkBuffer = null
-        processingPushToTalk.set(false)
+        synchronized(this) {
+            if (sessionJob === activeSession) {
+                ptt = null
+                sessionJob = null
+            }
+        }
         emitPhase(ConversationPhase.IDLE)
     }
 
@@ -217,19 +220,27 @@ class ConversationEngine(
     private suspend fun processUtterance(
         audio: ByteArray,
         trigger: RecognitionCaptureTrigger,
-    ) {
-        val capture = saveRecognitionCapture(audio, trigger)
-        emitPhase(ConversationPhase.TRANSCRIBING)
+        decoded: String? = null,
+    ) = coroutineScope {
+        val trace = currentCoroutineContext()[PttTrace]
+        if (trace == null) emitPhase(ConversationPhase.TRANSCRIBING)
+        val capture = async(Dispatchers.IO) { saveRecognitionCapture(audio, trigger) }
         var rawTranscription: String? = null
         val transcription = try {
-            rawTranscription = speechRecognizer.transcribe(audio, audioSource.sampleRate)
+            rawTranscription = decoded ?: speechRecognizer.transcribe(audio, audioSource.sampleRate).also {
+                trace?.finalNs = System.nanoTime()
+            }
+            currentCoroutineContext().ensureActive()
             TranscriptionSanitizer.sanitize(rawTranscription).also { sanitized ->
-                recordRecognitionResult(capture, rawTranscription, sanitized)
+                launch { recordRecognitionResult(capture.await(), rawTranscription, sanitized) }
             }
         } catch (error: Throwable) {
-            recordRecognitionResult(capture, rawTranscription, null, error)
+            recordRecognitionResult(capture.await(), rawTranscription, null, error)
             throw error
-        } ?: return
+        } ?: run {
+            trace?.outcome = "empty"
+            return@coroutineScope
+        }
         mutableEvents.emit(ConversationEvent.UserText(transcription))
 
         emitPhase(ConversationPhase.THINKING)
@@ -239,10 +250,16 @@ class ConversationEngine(
         history.addLast(transcription to response)
         while (history.size > MAX_HISTORY_TURNS) history.removeFirst()
         mutableEvents.emit(ConversationEvent.AssistantText(response))
+        trace?.outcome = if (trace.queuedNs != null) "ok" else "no_audio"
     }
 
     internal suspend fun generateAndSpeak(userText: String): String = coroutineScope {
+        val trace = currentCoroutineContext()[PttTrace]
         val sentenceChannel = Channel<String>(capacity = 2)
+        suspend fun speak(sentence: String) {
+            if (trace?.sentenceNs == null) trace?.sentenceNs = System.nanoTime()
+            sentenceChannel.send(sentence)
+        }
         val chunker = SentenceChunker()
         var audioBegun = false
 
@@ -252,7 +269,9 @@ class ConversationEngine(
                 for (sentence in sentenceChannel) {
                     var captionSent = false
                     synthesizer.synthesize(sentence).collect { chunk ->
+                        if (chunk.samples.isEmpty()) return@collect
                         if (!audioBegun) {
+                            trace?.ttsNs = System.nanoTime()
                             audioSink.begin(chunk.sampleRate)
                             audioBegun = true
                             emitPhase(ConversationPhase.SPEAKING)
@@ -294,12 +313,13 @@ class ConversationEngine(
             ).collect { chunk ->
                 val delta = chunk.replace("\u0000", "")
                 if (delta.isNotEmpty()) {
+                    if (trace?.textNs == null && delta.isNotBlank()) trace?.textNs = System.nanoTime()
                     response.append(delta)
                     mutableEvents.emit(ConversationEvent.AssistantDraft(response.toString().trimStart()))
-                    chunker.push(delta).forEach { sentenceChannel.send(it) }
+                    chunker.push(delta).forEach { speak(it) }
                 }
             }
-            chunker.flush()?.let { sentenceChannel.send(it) }
+            chunker.flush()?.let { speak(it) }
         } catch (error: Throwable) {
             sentenceChannel.close(error)
             throw error
@@ -365,6 +385,8 @@ class ConversationEngine(
                     runCatching { detector.value.close() }
                         .onFailure { Log.w(TAG, "Endpoint detector close failed", it) }
                 }
+                runCatching { pttRecognizer?.close() }
+                    .onFailure { Log.w(TAG, "PTT recognizer close failed", it) }
                 runCatching { speechRecognizer.close() }
                     .onFailure { Log.w(TAG, "Speech recognizer close failed", it) }
                 runCatching { languageModel.close() }

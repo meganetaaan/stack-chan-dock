@@ -9,6 +9,10 @@ class AppPreferences(context: Context) {
         Context.MODE_PRIVATE,
     )
 
+    var voskPtt: Boolean
+        get() = preferences.getBoolean("vosk_ptt", true)
+        set(value) = preferences.edit { putBoolean("vosk_ptt", value) }
+
     fun markOnboardingComplete() {
         preferences.edit { putBoolean("onboarding_complete", true) }
     }

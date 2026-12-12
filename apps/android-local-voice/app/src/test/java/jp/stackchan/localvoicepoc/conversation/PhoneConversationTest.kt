@@ -3,7 +3,11 @@ package jp.stackchan.localvoicepoc.conversation
 import jp.stackchan.localvoicepoc.audio.*
 import jp.stackchan.localvoicepoc.model.*
 import jp.stackchan.localvoicepoc.piper.SpeechSynthesizer
+import com.google.gson.JsonParser
+import jp.stackchan.localvoicepoc.diagnostics.PttTrace
 import jp.stackchan.localvoicepoc.speech.LocalSpeechRecognizer
+import jp.stackchan.localvoicepoc.speech.PttRecognizer
+import jp.stackchan.localvoicepoc.speech.PttStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -30,7 +34,11 @@ class PhoneConversationTest {
         val finishing=CompletableDeferred<Unit>();var drain:CompletableDeferred<Unit>?=null
         val calls=CopyOnWriteArrayList<String>()
         override suspend fun begin(sampleRate:Int){check(!mic.active){"Microphone overlapped speaker"};assertEquals(24000,sampleRate);calls+="begin"}
-        override suspend fun write(samples:ShortArray){calls+="write";writes.send(Unit)}
+        override suspend fun write(samples:ShortArray) {
+            calls += "write"
+            writes.send(Unit)
+            currentCoroutineContext()[PttTrace]?.queuedNs = System.nanoTime()
+        }
         override suspend fun finish(){finishing.complete(Unit);drain?.await();calls+="finish";finished.send(Unit)}
         override suspend fun abort(){calls+="abort"}
         override fun stop(){calls+="stop"}
@@ -45,10 +53,11 @@ class PhoneConversationTest {
         override fun close()=Unit
     }
     private class Llm : LocalLanguageModel {
+        val requests = CopyOnWriteArrayList<String>()
         override val isLoaded=true
         override val backend=LanguageModelBackend.CPU
         override suspend fun prepare(modelSpec:LanguageModelSpec,modelFile:java.io.File,preference:LanguageModelBackendPreference)=backend
-        override fun generate(request:GenerationRequest)=flow {emit("こんにちは。")}
+        override fun generate(request:GenerationRequest)=flow {requests += request.userText; emit("こんにちは。")}
         override suspend fun cancel()=Unit
         override fun close()=Unit
     }
@@ -58,6 +67,140 @@ class PhoneConversationTest {
         override fun cancel()=Unit
         override fun close()=Unit
     }
+    private class Decoder(val final: String = "語尾まで", val fail: Boolean = false) : PttRecognizer {
+        val first = CompletableDeferred<Unit>()
+        val frames = CopyOnWriteArrayList<Byte>()
+        var finished = 0
+        var closed = 0
+        override fun open(sampleRate: Int) = object : PttStream {
+            override fun accept(pcm16Le: ByteArray) {
+                frames += pcm16Le.last()
+                first.complete(Unit)
+                if (fail) error("decode")
+            }
+
+            override fun finish(): String {
+                finished++
+                return final
+            }
+
+            override fun close() { closed++ }
+        }
+
+        override fun close() = Unit
+    }
+
+    @Test fun streamConsumesWhileHeldAndCommitsOnlyOnceAfterTheTail() = runBlocking {
+        val mic = Mic()
+        val llm = Llm()
+        val decoder = Decoder()
+        val whisper = Recognizer(mic)
+        val logs = Channel<String>(1)
+        val engine = ConversationEngine(mic, Speaker(mic), Voice(), whisper, llm,
+            pttRecognizer = decoder, reportPtt = { logs.trySend(it) })
+        engine.startPushToTalk()
+        val input = withTimeout(5000) { mic.opened.receive() }
+        input.send(ByteArray(640) { 1 })
+        withTimeout(5000) { decoder.first.await() }
+        assertTrue(llm.requests.isEmpty())
+        assertEquals(0, decoder.finished)
+        for (n in 2..14) input.send(ByteArray(640) { n.toByte() })
+        val released = System.nanoTime()
+        engine.stopPushToTalkAndProcess(released)
+        engine.stopPushToTalkAndProcess()
+        val log = withTimeout(5000) { logs.receive() }
+        assertEquals((1..14).map { it.toByte() }, decoder.frames)
+        assertEquals(listOf("語尾まで"), llm.requests)
+        assertEquals(1, decoder.finished)
+        assertEquals(1, decoder.closed)
+        assertEquals(0, whisper.calls)
+        assertFalse(log.contains("語尾") || log.contains("こんにちは"))
+        val turn = JsonParser.parseString(log).asJsonObject
+        assertEquals("stream", turn["mode"].asString)
+        assertEquals("ok", turn["outcome"].asString)
+        assertEquals(released, turn["releaseNs"].asLong)
+        val times = listOf("firstAccept", "release", "final", "text", "sentence", "tts", "queued")
+            .map { turn[it + "Ns"].asLong }
+        assertEquals(times.sorted(), times)
+        assertTrue(turn["lastPcmNs"].asLong <= turn["finalNs"].asLong)
+        close(engine)
+    }
+
+    @Test fun sameModelBatchStartsOnlyAfterRelease() = runBlocking {
+        val mic = Mic()
+        val decoder = Decoder()
+        val llm = Llm()
+        val logs = Channel<String>(1)
+        val engine = ConversationEngine(mic, Speaker(mic), Voice(), Recognizer(mic), llm,
+            pttRecognizer = decoder, batchPtt = { true }, reportPtt = { logs.trySend(it) })
+        engine.startPushToTalk(remoteStartNs = System.nanoTime())
+        mic.record()
+        engine.stopPushToTalkAndProcess()
+        val turn = JsonParser.parseString(withTimeout(5000) { logs.receive() }).asJsonObject
+        assertEquals("batch", turn["mode"].asString)
+        assertEquals("host", turn["trigger"].asString)
+        assertTrue(turn["releaseNs"].asLong <= turn["firstAcceptNs"].asLong)
+        assertEquals(20, decoder.frames.size)
+        assertEquals(listOf("語尾まで"), llm.requests)
+        close(engine)
+    }
+
+    @Test fun cancellationShortAndEmptyResultsNeverStartConversation() = runBlocking {
+        val mic = Mic()
+        val decoder = Decoder(final = "")
+        val llm = Llm()
+        val whisper = Recognizer(mic)
+        val logs = Channel<String>(4)
+        val engine = ConversationEngine(mic, Speaker(mic), Voice(), whisper, llm,
+            pttRecognizer = decoder, reportPtt = { logs.trySend(it) })
+        suspend fun outcome(): String {
+            val log = withTimeout(5000) { logs.receive() }
+            withTimeout(5000) { while (engine.hasSession) yield() }
+            return JsonParser.parseString(log).asJsonObject["outcome"].asString
+        }
+        engine.startPushToTalk()
+        mic.record()
+        withTimeout(5000) { decoder.first.await() }
+        engine.stop()
+        assertEquals("cancelled", outcome())
+        for (count in listOf(0, 1, 20)) {
+            engine.startPushToTalk()
+            val frames = withTimeout(5000) { mic.opened.receive() }
+            repeat(count) { frames.send(ByteArray(640) { 3 }) }
+            engine.stopPushToTalkAndProcess()
+            assertEquals(if (count == 20) "empty" else "short", outcome())
+        }
+        assertEquals(1, decoder.finished)
+        assertTrue(llm.requests.isEmpty())
+        assertEquals(0, whisper.calls)
+        close(engine)
+    }
+
+    @Test fun recognizerFailureReplaysTheWholeRecordingThroughWhisper() = runBlocking {
+        val mic = Mic()
+        val decoder = Decoder(fail = true)
+        val llm = Llm()
+        val logs = Channel<String>(1)
+        val replay = CompletableDeferred<ByteArray>()
+        val whisper = object : LocalSpeechRecognizer by Recognizer(mic) {
+            override suspend fun transcribe(pcm16Le: ByteArray, sampleRate: Int): String {
+                replay.complete(pcm16Le)
+                return "代替"
+            }
+        }
+        val engine = ConversationEngine(mic, Speaker(mic), Voice(), whisper, llm,
+            pttRecognizer = decoder, reportPtt = { logs.trySend(it) })
+        engine.startPushToTalk()
+        mic.record()
+        withTimeout(5000) { decoder.first.await() }
+        engine.stopPushToTalkAndProcess()
+        val log = withTimeout(5000) { logs.receive() }
+        assertArrayEquals(ByteArray(20 * 640) { 10 }, withTimeout(5000) { replay.await() })
+        assertEquals("fallback", JsonParser.parseString(log).asJsonObject["mode"].asString)
+        assertEquals(listOf("代替"), llm.requests)
+        close(engine)
+    }
+
     private suspend fun Mic.record() {
         val frames=withTimeout(5000){opened.receive()}
         repeat(20){frames.send(ByteArray(640){10})}
