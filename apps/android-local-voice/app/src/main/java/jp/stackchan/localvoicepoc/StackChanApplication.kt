@@ -25,7 +25,8 @@ object SdkBootstrap {
     sealed interface Status {
         data object Starting : Status
         data object Ready : Status
-        data class Failed(val message: String) : Status
+        // A retry with the same error must still be observable even if Starting is conflated.
+        class Failed(val message: String) : Status
     }
 
     private val mutableStatus = MutableStateFlow<Status>(Status.Starting)
@@ -33,6 +34,7 @@ object SdkBootstrap {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     fun initialize(application: Application) {
+        mutableStatus.value = Status.Starting
         scope.launch {
             runCatching {
                 RunAnywhere.initialize(

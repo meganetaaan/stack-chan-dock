@@ -10,6 +10,7 @@ val pocketAar = file("libs/onnx-irodori-isolated.aar")
 val piperAar = file("libs/piper-plus-release.aar")
 val sanoEvaluation = providers.gradleProperty("sanoEvaluation").orNull == "true"
 val voicevoxEvaluation = providers.gradleProperty("voicevoxEvaluation").orNull == "true"
+val uiSnapshots = providers.gradleProperty("uiSnapshots").isPresent
 
 android {
     namespace = "jp.stackchan.localvoicepoc"
@@ -43,11 +44,16 @@ android {
     sourceSets {
         getByName("test") {
             resources.directories.add(rootProject.file("../../contracts/usb-cdc-v2").path)
+            if (uiSnapshots) kotlin.directories.add("src/uiSnapshots/kotlin")
         }
     }
 
+    testOptions.unitTests.isIncludeAndroidResources = uiSnapshots
+
+    val voiceDiagnostics = providers.gradleProperty("voiceDiagnostics").orNull == "true"
     buildTypes {
         debug {
+            buildConfigField("boolean", "VOICE_DIAGNOSTICS", voiceDiagnostics.toString())
             if (sanoEvaluation) {
                 applicationIdSuffix = ".sanoeval"
                 versionNameSuffix = "-sano-eval"
@@ -59,6 +65,7 @@ android {
             }
         }
         release {
+            buildConfigField("boolean", "VOICE_DIAGNOSTICS", "false")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -135,6 +142,11 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
+    if (uiSnapshots) {
+        testImplementation("org.robolectric:robolectric:4.18.1")
+        testImplementation(platform(libs.androidx.compose.bom))
+        testImplementation(libs.androidx.compose.ui.test.junit4)
+    }
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
@@ -144,6 +156,13 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    if (uiSnapshots) {
+        maxHeapSize = "2g"
+        systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        val output = layout.buildDirectory.dir("reports/uiSnapshots/$name")
+        outputs.dir(output)
+        systemProperty("uiSnapshots.dir", output.get().asFile.absolutePath)
+    }
     maxParallelForks = 1
     jvmArgs("-XX:ActiveProcessorCount=1")
     providers.gradleProperty("sanoFixtureDir").orNull?.let {

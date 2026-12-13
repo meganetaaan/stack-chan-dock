@@ -1,6 +1,7 @@
 package jp.stackchan.localvoicepoc
 
 import android.app.Application
+import androidx.core.content.edit
 import jp.stackchan.localvoicepoc.audio.ConversationAudioMode
 import jp.stackchan.localvoicepoc.audio.AndroidMicrophoneSource
 import android.media.AudioManager
@@ -109,11 +110,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val serialAudioSource = SerialPcmAudioSource(usbConnection)
     private val serialAudioSink = SerialPcmAudioSink(
         connection = usbConnection,
-        playbackTraceStore = playbackTraceStore,
+        playbackTraceStore = playbackTraceStore.takeIf { BuildConfig.VOICE_DIAGNOSTICS },
     )
     private val phoneSource = AndroidMicrophoneSource()
     private val phoneSink = AndroidPcmAudioSink()
-    private var foreground = false
+    @Volatile private var foreground = false
+    @Volatile private var conversationVisible = false
+
+    fun setConversationVisible(visible: Boolean) {
+        conversationVisible = visible
+    }
+
     private var audioOperation: Job? = null
     private val audioManager = application.getSystemService(Application.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
@@ -136,7 +143,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         synthesizer = synthesizer,
         speechRecognizer = speechRecognizer,
         languageModel = languageModel,
-        recognitionCaptureStore = recognitionCaptureStore,
+        recognitionCaptureStore = recognitionCaptureStore.takeIf { BuildConfig.VOICE_DIAGNOSTICS },
     )
 
     private val mutableState = MutableStateFlow(
@@ -179,7 +186,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             },
             scope = viewModelScope,
         ).also { it.start() }
-        Log.i(TAG, "Voice diagnostics directory: ${voiceDiagnosticsDirectory.absolutePath}")
+        if (BuildConfig.VOICE_DIAGNOSTICS) Log.i(TAG, "Voice diagnostics directory: ${voiceDiagnosticsDirectory.absolutePath}")
         refreshPiperFiles()
         viewModelScope.launch {
             SdkBootstrap.status.collect { status ->
@@ -224,7 +231,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = mutableState.value
         if (!current.canStartModelMutation) return
         val selectedModel = current.selectedGemmaModel
-        mutableState.update { it.copy(modelSetupRunning = true, modelsReady = false, error = null) }
+        mutableState.update {
+            it.copy(
+                modelSetupRunning = true,
+                modelsReady = false,
+                modelProgress = ModelComponent.entries.associateWith { ComponentProgress() },
+                error = null,
+            )
+        }
         viewModelScope.launch {
             try {
                 modelManager.prepareAll(selectedModel) { progress ->
@@ -243,7 +257,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         modelSetupRunning = false,
                         modelsReady = true,
-                        startupStatus = AppStartupStatus.SETUP_REQUIRED,
+                        startupStatus = it.afterAssetPreparation,
                         error = null,
                     )
                 }
@@ -325,7 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadPocketWithVoice(pocketStore.current())
                     mutableState.update { it.copy(pocketLoaded = true, pocketProgress = ComponentProgress("準備完了", 1f)) }
                 }
-                ttsPreferences.edit().putString("backend", backend.name).apply()
+                ttsPreferences.edit { putString("backend", backend.name) }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 showError(error)
@@ -720,6 +734,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAudioMode(mode: ConversationAudioMode) {
         val current = mutableState.value
         if (current.audioMode == mode || !current.canChangeAudioMode) return
+        switchAudioMode(mode)
+    }
+
+    private fun switchAudioMode(mode: ConversationAudioMode, onSwitched: () -> Unit = {}) {
         mutableState.update { it.copy(audioTransition = true, error = null) }
         stopVoicePreview()
         audioOperation = viewModelScope.launch {
@@ -729,6 +747,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (mode == ConversationAudioMode.PHONE) phoneSink else serialAudioSink)
                 appPreferences.saveAudioMode(mode)
                 mutableState.update { it.copy(audioMode = mode, phase = ConversationPhase.IDLE, audioLevel = 0f, assistantDraft = "") }
+                onSwitched()
             } catch (error: CancellationException) { throw error
             } catch (error: Throwable) {
                 Log.w(TAG, "Could not change audio mode", error)
@@ -961,20 +980,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun finishSetup() {
+    fun finishSetup(mode: ConversationAudioMode) {
         val current = mutableState.value
-        if (!current.modelsReady || !current.voiceReady) return
+        if (!current.canFinishSetup(mode)) return
+        if (mode == current.audioMode) completeSetup() else switchAudioMode(mode, ::completeSetup)
+    }
+
+    private fun completeSetup() {
         appPreferences.markOnboardingComplete()
         mutableState.update {
             it.copy(
                 startupStatus = AppStartupStatus.READY,
                 startupMessage = "会話の準備ができました",
+                error = null,
             )
         }
     }
 
     fun retryStartup() {
-        if (mutableState.value.sdkStatus !is SdkBootstrap.Status.Ready) return
+        val current = mutableState.value
+        if (current.startupStatus != AppStartupStatus.FAILED) return
+        if (current.sdkStatus is SdkBootstrap.Status.Failed) {
+            mutableState.update {
+                it.copy(startupStatus = AppStartupStatus.CHECKING, startupMessage = "アプリを起動しています", error = null)
+            }
+            SdkBootstrap.initialize(getApplication())
+            return
+        }
+        if (!current.canStartModelMutation) return
         startupAttempted = false
         restorePreparedAssetsIfAvailable()
     }
@@ -1056,7 +1089,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         piperBusy = false,
                         piperLoaded = true,
-                        startupStatus = AppStartupStatus.SETUP_REQUIRED,
+                        startupStatus = it.afterAssetPreparation,
                         piperProgress = ComponentProgress(stage = "準備完了", fraction = 1f),
                         error = null,
                     )
@@ -1093,21 +1126,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun restorePreparedAssetsIfAvailable() {
         if (startupAttempted) return
         startupAttempted = true
-        viewModelScope.launch { restorePreparedAssets() }
+        viewModelScope.launch {
+            mutableState.update {
+                it.copy(
+                    startupStatus = AppStartupStatus.CHECKING,
+                    startupMessage = "保存したデータを確認しています",
+                    modelSetupRunning = true,
+                    error = null,
+                )
+            }
+            try {
+                restorePreparedAssets()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                mutableState.update {
+                    it.copy(
+                        modelSetupRunning = false,
+                        piperBusy = false,
+                        startupStatus = AppStartupStatus.FAILED,
+                        startupMessage = "保存したデータを読み込めませんでした",
+                        error = error.message ?: error::class.java.simpleName,
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun restorePreparedAssets() {
-        mutableState.update { it.copy(modelSetupRunning = true) }
         val selectedModel = mutableState.value.selectedGemmaModel
-        val modelAssetsReady = runCatching { modelManager.hasPreparedAssets(selectedModel) }.getOrDefault(false)
+        val modelAssetsReady = modelManager.hasPreparedAssets(selectedModel)
         val backend = mutableState.value.ttsBackend
         synthesizer.select(backend)
-        val piperAssetsReady = when (backend) { TtsBackend.PIPER, TtsBackend.PIPER2 -> piperStore.current().isComplete; TtsBackend.VOICEVOX -> voicevoxStore.isReady(); TtsBackend.SANO -> sanoStore.isReady(); TtsBackend.POCKET -> pocketStore.isReady() }
-        val runtimeReady = when (backend) { TtsBackend.PIPER -> synthesizer.runtimeAvailable; TtsBackend.PIPER2 -> synthesizer.piper2Available; TtsBackend.VOICEVOX -> synthesizer.voicevoxAvailable; TtsBackend.SANO -> synthesizer.sanoAvailable; TtsBackend.POCKET -> synthesizer.pocketAvailable }
+        val voiceAssetsReady = withContext(Dispatchers.IO) {
+            when (backend) {
+                TtsBackend.PIPER, TtsBackend.PIPER2 -> piperStore.current().isComplete
+                TtsBackend.VOICEVOX -> voicevoxStore.isReady()
+                TtsBackend.SANO -> sanoStore.isReady()
+                TtsBackend.POCKET -> pocketStore.isReady()
+            }
+        }
+        val runtimeReady = when (backend) {
+            TtsBackend.PIPER -> synthesizer.runtimeAvailable
+            TtsBackend.PIPER2 -> synthesizer.piper2Available
+            TtsBackend.VOICEVOX -> synthesizer.voicevoxAvailable
+            TtsBackend.SANO -> synthesizer.sanoAvailable
+            TtsBackend.POCKET -> synthesizer.pocketAvailable
+        }
         if (
             decideStartupAssets(
                 modelAssetsReady,
-                piperAssetsReady,
+                voiceAssetsReady,
                 runtimeReady,
             ) == StartupAssetDecision.SETUP_REQUIRED
         ) {
@@ -1118,75 +1187,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startupMessage = "初回セットアップが必要です",
                 )
             }
+            // Resume an interrupted setup at voice selection if both conversation files are local.
+            if (modelAssetsReady) prepareModels()
             return
         }
 
         mutableState.update {
             it.copy(
                 startupStatus = AppStartupStatus.RESTORING,
-                startupMessage = if (appPreferences.isOnboardingComplete()) {
-                    "会話モデルを読み込んでいます"
-                } else {
-                    "保存済みの会話モデルを読み込んでいます"
-                },
+                startupMessage = "会話のデータを読み込んでいます",
                 modelSetupRunning = true,
                 piperBusy = true,
                 error = null,
             )
         }
-        viewModelScope.launch {
-            try {
-                modelManager.prepareAll(selectedModel) { progress ->
-                    mutableState.update { current ->
-                        current.copy(
-                            modelProgress = current.modelProgress + (
-                                progress.component to ComponentProgress(progress.stage, progress.fraction)
-                            ),
-                        )
-                    }
-                }
-                mutableState.update {
-                    it.copy(
-                        modelsReady = true,
-                        modelSetupRunning = false,
-                        startupMessage = "音声を読み込んでいます",
-                    )
-                }
-                when (backend) {
-                    TtsBackend.PIPER, TtsBackend.PIPER2 -> synthesizer.load(piperStore.current())
-                    TtsBackend.VOICEVOX -> synthesizer.loadVoicevox(voicevoxStore.current())
-                    TtsBackend.SANO -> synthesizer.loadSano(sanoStore.current())
-                    TtsBackend.POCKET -> loadPocketWithVoice(pocketStore.current())
-                }
-                appPreferences.markOnboardingComplete()
-                mutableState.update {
-                    it.copy(
-                        piperLoaded = backend.isPiper,
-                        voicevoxLoaded = backend == TtsBackend.VOICEVOX,
-                        sanoLoaded = backend == TtsBackend.SANO,
-                        pocketLoaded = backend == TtsBackend.POCKET,
-                        pocketProgress = ComponentProgress("準備完了", 1f),
-                        sanoProgress = ComponentProgress("準備完了", 1f),
-                        voicevoxProgress = ComponentProgress("準備完了", 1f),
-                        piperBusy = false,
-                        piperProgress = ComponentProgress("準備完了", 1f),
-                        startupStatus = AppStartupStatus.READY,
-                        startupMessage = "会話の準備ができました",
-                    )
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                mutableState.update {
-                    it.copy(
-                        modelSetupRunning = false,
-                        piperBusy = false,
-                        startupStatus = AppStartupStatus.FAILED,
-                        startupMessage = "保存済みデータを読み込めませんでした",
-                        error = error.message ?: error::class.java.simpleName,
-                    )
-                }
+        modelManager.prepareAll(selectedModel) { progress ->
+            mutableState.update { current ->
+                current.copy(
+                    modelProgress = current.modelProgress + (
+                        progress.component to ComponentProgress(progress.stage, progress.fraction)
+                    ),
+                )
             }
+        }
+        mutableState.update {
+            it.copy(
+                modelsReady = true,
+                modelSetupRunning = false,
+                startupMessage = "音声を読み込んでいます",
+            )
+        }
+        when (backend) {
+            TtsBackend.PIPER, TtsBackend.PIPER2 -> synthesizer.load(piperStore.current())
+            TtsBackend.VOICEVOX -> synthesizer.loadVoicevox(voicevoxStore.current())
+            TtsBackend.SANO -> synthesizer.loadSano(sanoStore.current())
+            TtsBackend.POCKET -> loadPocketWithVoice(pocketStore.current())
+        }
+        val onboarded = appPreferences.isOnboardingComplete()
+        mutableState.update {
+            it.copy(
+                piperLoaded = backend.isPiper,
+                voicevoxLoaded = backend == TtsBackend.VOICEVOX,
+                sanoLoaded = backend == TtsBackend.SANO,
+                pocketLoaded = backend == TtsBackend.POCKET,
+                pocketProgress = ComponentProgress("準備完了", 1f),
+                sanoProgress = ComponentProgress("準備完了", 1f),
+                voicevoxProgress = ComponentProgress("準備完了", 1f),
+                piperBusy = false,
+                piperProgress = ComponentProgress("準備完了", 1f),
+                startupStatus = if (onboarded) AppStartupStatus.READY else AppStartupStatus.SETUP_REQUIRED,
+                startupMessage = "会話の準備ができました",
+            )
         }
     }
 
@@ -1196,6 +1247,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mutableState.update {
                     it.copy(
                         phase = event.phase,
+                        assistantDraft = if (event.phase == ConversationPhase.IDLE) "" else it.assistantDraft,
                         audioLevel = if (event.phase == ConversationPhase.IDLE) 0f else it.audioLevel,
                     )
                 }
@@ -1231,12 +1283,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun handleRemoteConversationStart(): ConversationCommandResult {
         val current = mutableState.value
-        if (!foreground || current.audioTransition || current.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
+        if (!foreground || !conversationVisible || current.audioTransition || current.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
             return ConversationCommandResult(false, RemoteConversationState.BLOCKED, "接続端末モードの会話画面で開始してください")
         }
         when (
             val decision = decideRemoteConversationStart(
-                pipelineReady = current.pipelineReady,
+                pipelineReady = current.startupStatus == AppStartupStatus.READY && current.pipelineReady,
                 automaticMode = current.automaticMode,
                 phase = current.phase,
             )

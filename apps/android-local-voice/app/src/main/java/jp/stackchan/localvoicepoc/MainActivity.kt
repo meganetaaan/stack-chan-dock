@@ -94,6 +94,7 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
         onLoadPiper = viewModel::loadPiper,
         onAutomaticModeChanged = viewModel::setAutomaticMode,
         onStartAutomatic = { start(true) },
+        onConversationVisible = viewModel::setConversationVisible,
         onStopConversation = viewModel::stopConversation,
         onStartPushToTalk = { start(false) },
         onStopPushToTalk = viewModel::stopPushToTalkAndProcess,

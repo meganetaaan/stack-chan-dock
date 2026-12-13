@@ -153,9 +153,11 @@ class SanoSynthesizerTest {
         synth.close()
     }
     @Test fun cancelledLoadClosesTheCandidateHandleBeforePublishingReadiness() = runBlocking {
+        // Keep JUnit's optional fixture assumption outside the cancellation assertion.
+        val assets = installation()
         val runtime=Runtime(); val synth=SanoSynthesizer(runtime)
         runtime.openGate={ synth.cancel() }
-        assertTrue(runCatching { synth.load(installation()) }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { synth.load(assets) }.exceptionOrNull() is CancellationException)
         assertFalse(synth.isLoaded)
         assertEquals(1,runtime.closes)
         synth.close(); assertEquals(1,runtime.closes)
