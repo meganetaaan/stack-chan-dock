@@ -36,12 +36,19 @@ class SerialPcmAudioSource(
     private val capturing = AtomicBoolean(false)
     @Volatile private var pendingStop: Job? = null
     @Volatile private var stopActiveFlow: (() -> Unit)? = null
+    @Volatile private var finishActiveFlow: (() -> Unit)? = null
+
+    override fun chunks() = pttChunks { false }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    override fun chunks(): Flow<ByteArray> = callbackFlow {
+    override fun pttChunks(released: () -> Boolean): Flow<ByteArray> = callbackFlow {
         startMutex.withLock {
             pendingStop?.join()
             pendingStop = null
+            if (released()) {
+                close()
+                return@callbackFlow
+            }
             check(connection.state.value is StackChanUsbState.Ready) { "ｽﾀｯｸﾁｬﾝが接続されていません。" }
             check(capturing.compareAndSet(false, true)) { "Microphone is already active" }
         }
@@ -102,12 +109,27 @@ class SerialPcmAudioSource(
             }.onFailure { close(it) }
         }
 
+        val drain = launch(start = CoroutineStart.LAZY) {
+            try {
+                starter.join()
+                connection.sendControl(StackChanControl.MIC_STOP, sampleRate, streamId = streamId)
+                withTimeout(CONTROL_TIMEOUT_MILLISECONDS) { stopped.await() }
+                producer.close()
+            } catch (error: Throwable) {
+                producer.close(IOException("CoreS3 microphone drain failed", error))
+            }
+        }
+        finishActiveFlow = { drain.start() }
+        if (released()) drain.start()
+
         awaitClose {
             starter.cancel()
+            finishActiveFlow = null
+            drain.cancel()
             if (stopActiveFlow != null) stopActiveFlow = null
             val stopJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) {
-                    runCatching {
+                    if (!stopped.isCompleted) runCatching {
                         connection.sendControl(StackChanControl.MIC_STOP, sampleRate, streamId = streamId)
                         withTimeout(CONTROL_TIMEOUT_MILLISECONDS) { stopped.await() }
                     }
@@ -125,6 +147,10 @@ class SerialPcmAudioSource(
         if (result.isSuccess) return true
         if (!result.isClosed) close(IOException("CoreS3マイクの受信バッファがあふれました。"))
         return false
+    }
+
+    override fun finishInput() {
+        finishActiveFlow?.invoke()
     }
 
     override fun stop() {

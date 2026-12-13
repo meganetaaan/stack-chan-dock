@@ -54,6 +54,7 @@ import androidx.core.net.toUri
 import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -146,8 +147,10 @@ fun StackChanScreen(
     onDismissVoicevoxTerms: () -> Unit = {},
     onPreviewVoice: () -> Unit = {},
     onStopVoicePreview: () -> Unit = {},
-    onConversationVisible: (Boolean) -> Unit = {},
     onDiagnoseVoicevox: () -> Unit = {},
+    onConversationPageVisible: (Boolean) -> Unit = {},
+    onPickPttModel: () -> Unit = {},
+    onSelectPttRecognizer: (Boolean) -> Unit = {},
 ) {
     var page by rememberSaveable { mutableStateOf(AppPage.CONVERSATION) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -194,6 +197,8 @@ fun StackChanScreen(
             onOpenReferenceRecording = onOpenReferenceRecording,
             onGemmaModelSelected = onGemmaModelSelected,
             onPrepareModels = onPrepareModels,
+            onPickPttModel = onPickPttModel,
+            onSelectPttRecognizer = onSelectPttRecognizer,
             onPickPiperModel = onPickPiperModel,
             onPickPiperConfig = onPickPiperConfig,
             onPickDictionary = onPickDictionary,
@@ -235,13 +240,16 @@ fun StackChanScreen(
         )
     } else {
         DisposableEffect(Unit) {
-            onConversationVisible(true)
-            onDispose { onConversationVisible(false) }
+            onConversationPageVisible(true)
+            onDispose { onConversationPageVisible(false) }
         }
         ConversationScreen(
             state = state,
             onAudioModeSelected = onAudioModeSelected,
-            onOpenSettings = { page = AppPage.SETTINGS },
+            onOpenSettings = {
+                onConversationPageVisible(false)
+                page = AppPage.SETTINGS
+            },
             onAutomaticModeChanged = onAutomaticModeChanged,
             onStartAutomatic = onStartAutomatic,
             onStopConversation = onStopConversation,
@@ -520,6 +528,8 @@ private fun DeviceSetupStep(
 @Composable
 private fun SettingsScreen(
     state: MainUiState,
+    onPickPttModel: () -> Unit,
+    onSelectPttRecognizer: (Boolean) -> Unit,
     onBack: () -> Unit,
     onImportReferenceEncoder: () -> Unit = {},
     onCreateReferenceVoice: (String) -> Unit = {},
@@ -651,6 +661,30 @@ private fun SettingsScreen(
                         onClick = onPrepareModels,
                     ) { Text(if (state.modelsReady) "データを再確認" else "会話のデータを準備") }
                     GemmaInformationLinks(state.selectedGemmaModel)
+                }
+            }
+            item("ptt") {
+                SettingsSection(
+                    title = "押して話すときの音声認識",
+                    icon = LucideR.drawable.lucide_ic_mic,
+                    summary = if (state.voskEnabled) "録音中から認識（Vosk）" else "録音後に認識（Whisper）",
+                ) {
+                    StatusRow("認識方式", if (state.voskEnabled) "Vosk 日本語（逐次）" else "Whisper（一括）")
+                    if (state.voskInstalled) {
+                        OutlinedButton(
+                            enabled = state.canStartModelMutation,
+                            onClick = { onSelectPttRecognizer(!state.voskEnabled) },
+                        ) { Text(if (state.voskEnabled) "Whisper に戻す" else "Vosk を使う") }
+                    } else {
+                        val links = LocalUriHandler.current
+                        Text("録音中から認識します。公式の日本語モデル（約 50 MB、Apache 2.0）を取り込むと使えます。")
+                        TextButton(onClick = {
+                            links.openUri("https://alphacephei.com/vosk/models/${jp.stackchan.localvoicepoc.speech.PttModel.NAME}.zip")
+                        }) { Text("公式 ZIP をダウンロード") }
+                        OutlinedButton(enabled = state.canStartModelMutation, onClick = onPickPttModel) {
+                            Text("日本語 ZIP を取り込む")
+                        }
+                    }
                 }
             }
             item("usb") {

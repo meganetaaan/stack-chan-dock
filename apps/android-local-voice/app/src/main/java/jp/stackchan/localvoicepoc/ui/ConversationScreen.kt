@@ -55,7 +55,7 @@ private fun conversationAction(state: MainUiState): ConversationAction = when {
         LucideR.drawable.lucide_ic_mic,
         state.pipelineReady || state.canRequestMicrophone,
     )
-    state.phase == ConversationPhase.RECORDING -> ConversationAction(
+    state.phase == ConversationPhase.RECORDING && !state.physicalPtt -> ConversationAction(
         ConversationActionKind.FINISH_RECORDING,
         "話し終わった",
         LucideR.drawable.lucide_ic_message_circle,
@@ -63,7 +63,7 @@ private fun conversationAction(state: MainUiState): ConversationAction = when {
     )
     else -> ConversationAction(
         ConversationActionKind.STOP,
-        "応答を止める",
+        if (state.physicalPtt && state.phase == ConversationPhase.RECORDING) "録音を取り消す" else "応答を止める",
         LucideR.drawable.lucide_ic_square_stop,
         true,
     )
@@ -197,7 +197,7 @@ internal fun ConversationScreen(
                                 }
                                 ready -> Hint(if (state.automaticMode) "会話を始めると、声に合わせて返事をします" else "「話しかける」を押して、ひとことどうぞ")
                                 state.phase == ConversationPhase.RECORDING && !state.automaticMode ->
-                                    Hint("話し終わったら、下のボタンを押してね")
+                                    Hint(if (state.physicalPtt) "話し終わったら、頭から手を離してね" else "話し終わったら、下のボタンを押してね")
                                 state.phase == ConversationPhase.LISTENING -> Hint("話し終わると、自動で返事をします")
                             }
                         }

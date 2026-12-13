@@ -14,12 +14,63 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import jp.stackchan.localvoicepoc.audio.ConversationAudioMode
 import org.junit.Assert.assertEquals
+import jp.stackchan.localvoicepoc.conversation.ConversationPhase
 import org.junit.Rule
 import org.junit.Test
 
 class StackChanScreenTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun phoneButtonStartsAndFinishesOneTurn() {
+        var starts = 0
+        var sends = 0
+        val state = androidx.compose.runtime.mutableStateOf(
+            MainUiState(
+                startupStatus = AppStartupStatus.READY,
+                sdkStatus = SdkBootstrap.Status.Ready,
+                modelsReady = true,
+                piperLoaded = true,
+                audioMode = ConversationAudioMode.PHONE,
+                microphoneGranted = true,
+            ),
+        )
+        composeRule.setStackChanScreen(
+            state.value,
+            current = { state.value },
+            start = {
+                starts++
+                state.value = state.value.copy(phase = ConversationPhase.RECORDING)
+            },
+            finish = { sends++ },
+        )
+        composeRule.onNodeWithText("話しかける").performClick()
+        composeRule.onNodeWithText("話し終わった").performClick()
+        composeRule.runOnIdle {
+            assertEquals(1, starts)
+            assertEquals(1, sends)
+        }
+    }
+
+    @Test
+    fun physicalRecordingCanOnlyBeCancelledOnScreen() {
+        var stops = 0
+        composeRule.setStackChanScreen(
+            MainUiState(
+                startupStatus = AppStartupStatus.READY,
+                sdkStatus = SdkBootstrap.Status.Ready,
+                modelsReady = true,
+                piperLoaded = true,
+                usbStatus = UsbConnectionStatus.READY,
+                phase = ConversationPhase.RECORDING,
+                physicalPtt = true,
+            ),
+            onStop = { stops++ },
+        )
+        composeRule.onNodeWithText("録音を取り消す").performClick()
+        composeRule.runOnIdle { assertEquals(1, stops) }
+    }
 
     @Test
     fun settingsShowEverydayChoicesBeforeDiagnostics() {
@@ -36,6 +87,9 @@ class StackChanScreenTest {
         composeRule.onNodeWithText("スマホで音声を試聴").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("詳細な音声診断").assertDoesNotExist()
         composeRule.onNodeWithText("MCP接続先を追加").assertDoesNotExist()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("押して話すときの音声認識"))
+        composeRule.onNodeWithText("押して話すときの音声認識").performClick()
+        composeRule.onNodeWithText("日本語 ZIP を取り込む").performScrollTo().assertIsDisplayed()
         composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("詳細設定"))
         composeRule.onNodeWithText("詳細設定").performClick()
         composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("詳細な音声診断"))
@@ -179,6 +233,9 @@ class StackChanScreenTest {
 
 private fun ComposeContentTestRule.setStackChanScreen(
     state: MainUiState,
+    current: () -> MainUiState = { state },
+    start: () -> Unit = {},
+    finish: () -> Unit = {},
     onStop: () -> Unit = {},
     onRetry: () -> Unit = {},
     onSelect: (ConversationAudioMode) -> Unit = {},
@@ -187,7 +244,7 @@ private fun ComposeContentTestRule.setStackChanScreen(
     setContent {
         StackChanTheme {
             StackChanScreen(
-                state = state,
+                state = current(),
                 onGemmaModelSelected = {},
                 onPrepareModels = {},
                 onPickPiperModel = {},
@@ -200,8 +257,8 @@ private fun ComposeContentTestRule.setStackChanScreen(
                 onAutomaticModeChanged = {},
                 onStartAutomatic = {},
                 onStopConversation = onStop,
-                onStartPushToTalk = {},
-                onStopPushToTalk = {},
+                onStartPushToTalk = start,
+                onStopPushToTalk = finish,
                 onRetryUsbConnection = {},
                 onFinishSetup = onFinishSetup,
                 onRetryStartup = onRetry,

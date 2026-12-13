@@ -36,6 +36,7 @@ class StackChanApplicationEventTest {
             val vector = element.jsonObject
             val actual = when (StackChanApplicationEventCodec.route(vector.getValue("value").toString())) {
                 is RoutedStackChanEvent.Conversation -> "conversation"
+                is RoutedStackChanEvent.Ptt -> "ptt"
                 is RoutedStackChanEvent.RawRealtime -> "raw"
                 RoutedStackChanEvent.UnsupportedApplication -> "unsupported"
                 RoutedStackChanEvent.Malformed -> "malformed"

@@ -20,6 +20,16 @@ class StackChanEventProtocolTest {
     }
 
     @Test
+    fun rejectsContinuationFromAnotherConnection() {
+        val frames = StackChanEventEncoder().encode("ptt.finish", maxPayload = 5)
+        val decoder = StackChanEventDecoder()
+        assertNull(decoder.push(frames.first().copy(connectionGeneration = 1)))
+        assertThrows(IllegalArgumentException::class.java) {
+            decoder.push(frames.last().copy(connectionGeneration = 2))
+        }
+    }
+
+    @Test
     fun rejectsMissingChunk() {
         val frames = StackChanEventEncoder().encode("x".repeat(30), maxPayload = 10)
         val decoder = StackChanEventDecoder()

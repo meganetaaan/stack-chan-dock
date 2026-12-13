@@ -1,0 +1,10 @@
+{
+  "schema": "stackchan.usb-cdc.ptt-vectors.v1",
+  "protocolVersion": 2,
+  "events": [
+    {"schema":"stackchan.event.v1","type":"ptt.start","turnId":"ptt-a1b2c3d4-1","source":"button"},
+    {"schema":"stackchan.event.v1","type":"ptt.finish","turnId":"ptt-a1b2c3d4-1","source":"button"},
+    {"schema":"stackchan.event.v1","type":"ptt.start","turnId":"ptt-a1b2c3d4-2","source":"button"},
+    {"schema":"stackchan.event.v1","type":"ptt.cancel","turnId":"ptt-a1b2c3d4-2","source":"button"}
+  ]
+}

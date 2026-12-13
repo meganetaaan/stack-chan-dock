@@ -40,7 +40,7 @@ class StackChanEventEncoder(
 }
 
 class StackChanEventDecoder {
-    private data class Pending(val nextSequence: Int, val bytes: ByteArrayOutputStream)
+    private data class Pending(val nextSequence: Int, val bytes: ByteArrayOutputStream, val generation: Long)
 
     private val pending = mutableMapOf<Int, Pending>()
 
@@ -52,10 +52,11 @@ class StackChanEventDecoder {
             val ends = frame.flags and StackChanEventFlags.END != 0
             val state = if (starts) {
                 require(frame.sequence == 0) { "First event chunk must have sequence zero" }
-                Pending(0, ByteArrayOutputStream()).also { pending[frame.streamId] = it }
+                Pending(0, ByteArrayOutputStream(), frame.connectionGeneration).also { pending[frame.streamId] = it }
             } else {
                 pending[frame.streamId] ?: error("Event continuation has no start chunk")
             }
+            require(frame.connectionGeneration == state.generation) { "Event crosses USB connections" }
             require(frame.sequence == state.nextSequence) { "Event chunk sequence mismatch" }
             require(state.bytes.size() + frame.payload.size <= StackChanEventEncoder.MAX_EVENT_BYTES) {
                 "Event is too large"

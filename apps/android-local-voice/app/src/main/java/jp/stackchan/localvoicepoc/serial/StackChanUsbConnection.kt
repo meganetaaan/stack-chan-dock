@@ -37,7 +37,7 @@ sealed interface StackChanUsbState {
     data object Disconnected : StackChanUsbState
     data object PermissionPending : StackChanUsbState
     data object Connecting : StackChanUsbState
-    data class Ready(val maxPayload: Int, val capabilities: Int) : StackChanUsbState
+    data class Ready(val maxPayload: Int, val capabilities: Int, val generation: Long = 0) : StackChanUsbState
     data class Error(val message: String) : StackChanUsbState
 }
 
@@ -252,6 +252,7 @@ class StackChanUsbConnection(context: Context) : StackChanUsbTransport, AutoClos
     }
 
     private fun handleIncoming(data: ByteArray, generation: Long) {
+        val receivedNs = System.nanoTime()
         generationGate.runIfCurrent(generation) {
             for (frame in parser.push(data)) {
                 if (
@@ -278,9 +279,12 @@ class StackChanUsbConnection(context: Context) : StackChanUsbTransport, AutoClos
                         return@runIfCurrent
                     }
                     handshakeTimeout?.cancel()
-                    mutableState.value = StackChanUsbState.Ready(result.first, result.second)
+                    mutableState.value = StackChanUsbState.Ready(result.first, result.second, generation)
                 }
-                if (!mutableFrames.tryEmit(frame)) {
+                val incoming = if (frame.type == StackChanFrame.Type.EVENT) {
+                    frame.copy(receivedNs = receivedNs, connectionGeneration = generation)
+                } else frame
+                if (!mutableFrames.tryEmit(incoming)) {
                     scope.launch { closePort(StackChanUsbState.Error("USB受信バッファがあふれました。"), generation) }
                     return@runIfCurrent
                 }

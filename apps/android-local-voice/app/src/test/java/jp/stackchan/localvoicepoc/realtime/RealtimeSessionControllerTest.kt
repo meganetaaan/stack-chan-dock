@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -32,6 +33,37 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 
 class RealtimeSessionControllerTest {
+    @Test
+    fun physicalButtonRequiresNegotiationAndPreservesUsbIngressTime() = runBlocking {
+        val fixture = checkNotNull(javaClass.classLoader?.getResourceAsStream("ptt-vectors.json"))
+            .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+        val events = fixture.getValue("events").jsonArray
+        val transport = FakeUsbTransport(StackChanCapabilities.ALL xor StackChanCapabilities.PTT)
+        val commands = FakeConversationCommands()
+        val controller = controller(transport, commands, this)
+        controller.start()
+        try {
+            await { transport.payloads().any { it.type() == "session.created" } }
+            transport.receive(events.first().toString())
+            transport.receive(startRequest("legacy"))
+            await { commands.startCalls == 1 }
+            assertTrue(commands.ptt.isEmpty())
+
+            transport.changeState(StackChanUsbState.Ready(4_096, StackChanCapabilities.ALL, 2L))
+            transport.receive(events.first().toString(), generation = 1L)
+            events.forEachIndexed { i, event -> transport.receive(event.toString(), i + 50L, 2L) }
+            transport.receive(stopRequest("barrier"), generation = 2L)
+            await { commands.stopCalls == 1 }
+            assertEquals(
+                listOf("START:ptt-a1b2c3d4-1:50:2", "FINISH:ptt-a1b2c3d4-1:51:2",
+                    "START:ptt-a1b2c3d4-2:52:2", "CANCEL:ptt-a1b2c3d4-2:53:2"),
+                commands.ptt,
+            )
+        } finally {
+            controller.close()
+        }
+    }
+
     @Test
     fun announcesTheRealtimeSessionOnlyWhenEventWasNegotiated() = runBlocking {
         val supported = FakeUsbTransport(StackChanCapabilities.ALL)
@@ -733,6 +765,11 @@ class RealtimeSessionControllerTest {
     private class FakeConversationCommands : ConversationCommandHandler {
         var startCalls = 0
         var stopCalls = 0
+        val ptt = mutableListOf<String>()
+
+        override fun onPtt(command: PttCommand, receivedNs: Long, generation: Long) {
+            ptt += "${command.operation}:${command.turnId}:$receivedNs:$generation"
+        }
 
         override suspend fun start(): ConversationCommandResult {
             startCalls += 1
@@ -908,8 +945,10 @@ class RealtimeSessionControllerTest {
             streamId: Int,
         ) = Unit
 
-        suspend fun receive(serialized: String) {
-            incomingEncoder.encode(serialized, 4_096).forEach { mutableFrames.emit(it) }
+        suspend fun receive(serialized: String, receivedNs: Long = 0, generation: Long = 0) {
+            incomingEncoder.encode(serialized, 4_096).forEach {
+                mutableFrames.emit(it.copy(receivedNs = receivedNs, connectionGeneration = generation))
+            }
         }
 
         fun changeState(state: StackChanUsbState) {

@@ -9,6 +9,7 @@ Android側は`usb-serial-for-android`、Codex音声ブリッジはNode.jsの`ser
 
 - [`test-vectors.json`](test-vectors.json)：frameのwire bytes、CRC、破損frame
 - [`negotiation-vectors.json`](negotiation-vectors.json)：HELLO payloadとcapability交渉
+- [`ptt-vectors.json`](ptt-vectors.json)：物理ボタンによる録音開始、確定、取消
 - [`application-event-vectors.json`](application-event-vectors.json)：共通eventとraw Realtime eventの振り分け
 
 外部リポジトリへfixtureをvendorする場合は、内容を変更せず、取得元のDock commitとfixtureのSHA-256を記録する。
@@ -107,7 +108,7 @@ payloadはUTF-8 JSONとし、一つのeventは最大64 KiBとする。
 - 単一frameのeventは`START | END`を設定する。
 - sequence欠落、不正なUTF-8、64 KiB超過はevent全体を破棄する。音声sessionには適用しない。
 
-Stack-chan共通eventはトップレベルに`schema: "stackchan.event.v1"`、`type`、opaqueな`requestId`を持つ。
+PTT以外のStack-chan共通eventはトップレベルに`schema: "stackchan.event.v1"`、`type`、opaqueな`requestId`を持つ。
 このschemaを持つ未知または不正なeventを、schemaのないraw Realtime eventとして処理してはならない。
 壊れたJSONまたは不正なapplication eventはそのeventだけを破棄し、後続eventの受信を継続する。
 Codex app-server固有のJSON-RPC payloadをそのままFirmwareへ転送してはならない。
@@ -231,6 +232,29 @@ traceにはPCM本体と字幕本文を保存しない。
 保存先はアプリの`voice-diagnostics/playback-traces`ディレクトリである。
 PCへ取得したschema version 2のtraceは、Firmwareリポジトリの`usb-audio-diagnostics.py --replay-trace`で再生できる。
 PC側はPCM本体を無音で再生成し、記録されたwrite境界と`startedElapsedUs`の間隔を再現する。
+
+## 物理ボタンの Push-to-Talk
+
+AndroidのHELLOとFirmwareのHELLO_ACKが**両方とも** `EVENT`（bit 10）と
+`PTT`（bit 12、`0x1000`）を広告した場合のみ、Firmwareから以下のEVENTを送れる。
+従来の音声接続、Android画面のPTT、自動会話のスワイプ操作にはPTT bitを要求しない。
+`conversation.stop` は会話を停止するため、録音の確定には使わない。
+
+```json
+{"schema":"stackchan.event.v1","type":"ptt.start","turnId":"ptt-a1b2c3d4-1","source":"button"}
+```
+
+- 押下は `ptt.start`、解放は同じ `turnId` の `ptt.finish`、破棄は `ptt.cancel`。
+  CDCの送信順を保ち、`requestId`、応答、タイマー再送は使わない。
+- `turnId` は `ptt-`、接続ごとに生成した小文字16進8桁、ハイフン、先頭ゼロのない十進カウンタ（1〜4294967295）の連結。
+  同じ接続中は接頭部分を固定し、押すたびにカウンタを増やす。周回させない。
+- Androidは接続端末モードの会話画面が前面で、手動PTTを選択し、開始可能な待機中にだけ録音を開始する。
+  拒否した押下も含め、受信済みの最大カウンタ以下の開始要求は無視する。
+  確定と取消は録音中の物理ターンに一致した最初の1回だけを適用する。
+  切断・画面からの中断時には録音を破棄し、再接続前のフレームを適用しない。
+- 音声は通常のMIC streamを使う。解放時に残ったPCMは末尾をゼロで640 bytesまで埋めて送り、
+  その後に確定を送る。Androidの計測起点は確定EVENTの末尾が届いたUSB受信コールバックであり、
+  物理的な解放から送信までの時間は含まない。
 
 ## Android dock appでの接続確認
 

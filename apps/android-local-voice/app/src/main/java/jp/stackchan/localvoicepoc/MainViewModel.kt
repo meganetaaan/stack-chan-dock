@@ -31,6 +31,8 @@ import jp.stackchan.localvoicepoc.realtime.RemoteConversationStartDecision
 import jp.stackchan.localvoicepoc.realtime.RemoteConversationState
 import jp.stackchan.localvoicepoc.realtime.decideRemoteConversationStart
 import jp.stackchan.localvoicepoc.realtime.stackChanStatusFor
+import jp.stackchan.localvoicepoc.realtime.PttCommand
+import jp.stackchan.localvoicepoc.realtime.RemotePtt
 import jp.stackchan.localvoicepoc.model.ModelComponent
 import jp.stackchan.localvoicepoc.model.ModelSetupManager
 import jp.stackchan.localvoicepoc.piper.PiperAssetStore
@@ -40,6 +42,8 @@ import jp.stackchan.localvoicepoc.voicevox.VoicevoxAssetStore
 import jp.stackchan.localvoicepoc.voicevox.playTtsPreview
 import jp.stackchan.localvoicepoc.audio.AndroidPcmAudioSink
 import jp.stackchan.localvoicepoc.speech.SherpaWhisperRecognizer
+import jp.stackchan.localvoicepoc.speech.PttModel
+import jp.stackchan.localvoicepoc.speech.VoskPttRecognizer
 import jp.stackchan.localvoicepoc.serial.SerialPcmAudioSink
 import jp.stackchan.localvoicepoc.serial.SerialPcmAudioSource
 import jp.stackchan.localvoicepoc.serial.StackChanCapabilities
@@ -89,6 +93,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingMcpApproval: CompletableDeferred<Boolean>? = null
     private lateinit var realtimeSession: RealtimeSessionController
     private val speechRecognizer = SherpaWhisperRecognizer()
+    private val vosk = VoskPttRecognizer(application.filesDir).apply { enabled = appPreferences.voskPtt }
     private val languageModel = SelectableLanguageModel(application, toolRegistry) {
         if (::realtimeSession.isInitialized) realtimeSession.instructions else ""
     }
@@ -115,12 +120,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val phoneSource = AndroidMicrophoneSource()
     private val phoneSink = AndroidPcmAudioSink()
     @Volatile private var foreground = false
-    @Volatile private var conversationVisible = false
-
-    fun setConversationVisible(visible: Boolean) {
-        conversationVisible = visible
-    }
-
+    @Volatile private var conversationPageVisible = false
     private var audioOperation: Job? = null
     private val audioManager = application.getSystemService(Application.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
@@ -144,11 +144,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         speechRecognizer = speechRecognizer,
         languageModel = languageModel,
         recognitionCaptureStore = recognitionCaptureStore.takeIf { BuildConfig.VOICE_DIAGNOSTICS },
+        pttRecognizer = vosk,
+        batchPtt = { File(application.filesDir, "ptt-batch").isFile },
+        reportPtt = { android.util.Log.i("DockPTT", it) },
     )
 
     private val mutableState = MutableStateFlow(
         MainUiState(
             audioMode = appPreferences.audioMode(),
+            voskInstalled = vosk.installed,
+            voskEnabled = vosk.installed && vosk.enabled,
             selectedGemmaModel = gemmaPreferences.selected(),
             ttsBackend = runCatching { TtsBackend.valueOf(ttsPreferences.getString("backend", "PIPER")!!) }.getOrDefault(TtsBackend.PIPER),
             voicevoxAvailable = synthesizer.voicevoxAvailable,
@@ -169,6 +174,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var diagnosticSink: AndroidPcmAudioSink? = null
     @Volatile private var diagnosisShutdown = false
 
+    private val remotePtt = RemotePtt(
+        start = { _, receivedNs ->
+            val current = mutableState.value
+            conversationPageVisible && current.audioMode == ConversationAudioMode.DOCK &&
+                !current.automaticMode && beginPushToTalk(receivedNs)
+        },
+        finish = ::finishPushToTalk,
+        cancel = ::stopConversation,
+    )
+
     init {
         viewModelScope.launch {
             referenceRecorder.state.collect { recording ->
@@ -183,6 +198,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             conversationCommands = object : ConversationCommandHandler {
                 override suspend fun start(): ConversationCommandResult = handleRemoteConversationStart()
                 override suspend fun stop(): ConversationCommandResult = handleRemoteConversationStop()
+                override fun onPtt(command: PttCommand, receivedNs: Long, generation: Long) {
+                    remotePtt.accept(command, receivedNs, generation)
+                }
             },
             scope = viewModelScope,
         ).also { it.start() }
@@ -216,12 +234,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is StackChanUsbState.Error -> UsbConnectionStatus.ERROR to connectionState.message
                 }
                 mutableState.update { it.copy(usbStatus = status, usbError = error) }
+                remotePtt.connectionChanged((connectionState as? StackChanUsbState.Ready)?.generation)
                 lastStackChanStatus = null
                 if (connectionState is StackChanUsbState.Ready) {
                     syncStackChanStatus(mutableState.value.phase)
                 }
-                if (mutableState.value.audioMode == ConversationAudioMode.DOCK && status != UsbConnectionStatus.READY && mutableState.value.phase != ConversationPhase.IDLE) {
+                val current = mutableState.value
+                if (current.audioMode == ConversationAudioMode.DOCK && status != UsbConnectionStatus.READY &&
+                    current.phase != ConversationPhase.IDLE && !current.audioTransition
+                ) {
                     engine.stop()
+                }
+            }
+        }
+    }
+
+    fun selectPttRecognizer(enabled: Boolean) {
+        if (!mutableState.value.canStartModelMutation || !vosk.installed) return
+        vosk.enabled = enabled
+        appPreferences.voskPtt = enabled
+        mutableState.update { it.copy(voskEnabled = enabled) }
+    }
+
+    fun importPttModel(uri: Uri) {
+        if (!mutableState.value.canStartModelMutation || vosk.installed) return
+        mutableState.update { it.copy(modelSetupRunning = true, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    checkNotNull(app.contentResolver.openInputStream(uri)).use {
+                        PttModel.install(app.filesDir, it)
+                    }
+                }
+                vosk.enabled = true
+                appPreferences.voskPtt = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showError(IllegalStateException("Vosk の取込に失敗しました。公式の日本語 ZIP と空き容量を確認してください。"))
+            } finally {
+                mutableState.update {
+                    it.copy(modelSetupRunning = false, voskInstalled = vosk.installed, voskEnabled = vosk.installed && vosk.enabled)
                 }
             }
         }
@@ -716,6 +770,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopConversation() {
         if (mutableState.value.audioTransition) return
+        remotePtt.clearActive()
         mutableState.update { it.copy(audioTransition = true) }
         audioOperation = viewModelScope.launch {
             try { engine.stop() }
@@ -726,7 +781,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             finally {
                 releaseAudioFocus()
-                mutableState.update { it.copy(audioTransition = false, phase = ConversationPhase.IDLE, audioLevel = 0f, assistantDraft = "") }
+                mutableState.update { it.copy(audioTransition = false, phase = ConversationPhase.IDLE, physicalPtt = false, audioLevel = 0f, assistantDraft = "") }
             }
         }
     }
@@ -738,6 +793,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun switchAudioMode(mode: ConversationAudioMode, onSwitched: () -> Unit = {}) {
+        remotePtt.clearActive()
         mutableState.update { it.copy(audioTransition = true, error = null) }
         stopVoicePreview()
         audioOperation = viewModelScope.launch {
@@ -908,24 +964,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         focusRequest = null
     }
 
+    fun onConversationPageVisible(visible: Boolean) {
+        if (conversationPageVisible == visible) return
+        conversationPageVisible = visible
+        val current = mutableState.value
+        if (!visible && current.physicalPtt &&
+            (current.phase == ConversationPhase.CONNECTING || current.phase == ConversationPhase.RECORDING)
+        ) {
+            stopConversation()
+        }
+    }
+
     fun startPushToTalk() {
-        if (!canStartConversation()) return
-        runCatching {
-            mutableState.update { it.copy(error = null, phase = ConversationPhase.CONNECTING) }
-            engine.startPushToTalk()
+        beginPushToTalk(null)
+    }
+
+    private fun beginPushToTalk(remoteStartNs: Long?): Boolean {
+        if (!canStartConversation()) return false
+        return runCatching {
+            mutableState.update {
+                it.copy(error = null, phase = ConversationPhase.CONNECTING, physicalPtt = remoteStartNs != null)
+            }
+            engine.startPushToTalk(remoteStartNs)
         }
             .onFailure { error ->
                 releaseAudioFocus()
-                mutableState.update { it.copy(phase = ConversationPhase.IDLE) }
+                mutableState.update { it.copy(phase = ConversationPhase.IDLE, physicalPtt = false) }
                 showError(error)
                 viewModelScope.launch { syncStackChanStatus(mutableState.value.phase) }
-            }
+            }.isSuccess
     }
 
     fun stopPushToTalkAndProcess() {
-        if (mutableState.value.audioTransition || mutableState.value.phase != ConversationPhase.RECORDING) return
+        val releasedNs = System.nanoTime()
+        val current = mutableState.value
+        if (current.physicalPtt || current.audioTransition || current.phase != ConversationPhase.RECORDING) return
+        finishPushToTalk(releasedNs)
+    }
+
+    private fun finishPushToTalk(releasedNs: Long) {
+        // A short physical press can end before MIC_STARTED.
+        if (mutableState.value.audioTransition) return
         mutableState.update { it.copy(phase = ConversationPhase.TRANSCRIBING) }
-        engine.stopPushToTalkAndProcess()
+        engine.stopPushToTalkAndProcess(releasedNs)
     }
 
     fun clearError() {
@@ -1244,10 +1325,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun handleConversationEvent(event: ConversationEvent) {
         when (event) {
             is ConversationEvent.PhaseChanged -> {
+                if (event.phase == ConversationPhase.IDLE) {
+                    if (engine.hasSession) return
+                    remotePtt.clearActive()
+                }
                 mutableState.update {
                     it.copy(
                         phase = event.phase,
                         assistantDraft = if (event.phase == ConversationPhase.IDLE) "" else it.assistantDraft,
+                        physicalPtt = it.physicalPtt && event.phase != ConversationPhase.IDLE,
                         audioLevel = if (event.phase == ConversationPhase.IDLE) 0f else it.audioLevel,
                     )
                 }
@@ -1274,7 +1360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             is ConversationEvent.Failure -> {
-                Log.w(TAG, "Conversation failed", event.cause)
+                Log.w(TAG, "Conversation failed: ${event.cause?.javaClass?.simpleName}")
                 showError(IllegalStateException(if (event.cause is SecurityException) "マイクの使用を許可してください" else if (event.message.startsWith("録音")) event.message else "会話を続けられませんでした。停止して、もう一度お試しください"))
                 syncStackChanStatus(mutableState.value.phase)
             }
@@ -1283,7 +1369,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun handleRemoteConversationStart(): ConversationCommandResult {
         val current = mutableState.value
-        if (!foreground || !conversationVisible || current.audioTransition || current.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
+        if (!foreground || !conversationPageVisible || current.audioTransition || current.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
             return ConversationCommandResult(false, RemoteConversationState.BLOCKED, "接続端末モードの会話画面で開始してください")
         }
         when (
@@ -1325,6 +1411,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun handleRemoteConversationStop(): ConversationCommandResult = if (mutableState.value.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
         ConversationCommandResult(false, RemoteConversationState.BLOCKED, "接続端末モードを選んでください")
     } else try {
+        remotePtt.clearActive()
         engine.stop()
         ConversationCommandResult(true, RemoteConversationState.STANDBY)
     } catch (cancelled: CancellationException) {
