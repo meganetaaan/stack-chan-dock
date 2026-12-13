@@ -30,6 +30,7 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
     val voicevoxAvailable get() = voicevox.runtimeAvailable
     val sanoAvailable get() = sano.runtimeAvailable
     override val isLoaded get() = selected.isLoaded
+    override val tokenCount get() = selected.tokenCount
     suspend fun select(backend: TtsBackend) = withContext(Dispatchers.IO) {
         cancel()
         selected.close()
@@ -43,6 +44,7 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
         val delegate = selected
         return object : SpeechSynthesizer {
             override val isLoaded get() = delegate.isLoaded
+            override val tokenCount get() = delegate.tokenCount
             override fun synthesize(text: String) = if (delegate is PiperPlusReflectionSynthesizer) delegate.synthesize(text,timing) else delegate.synthesize(text)
             override fun cancel() = delegate.cancel()
             override fun close() = delegate.close()
