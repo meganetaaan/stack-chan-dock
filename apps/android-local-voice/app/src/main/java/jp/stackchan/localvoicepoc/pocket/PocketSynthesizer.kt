@@ -2,6 +2,7 @@ package jp.stackchan.localvoicepoc.pocket
 
 import dev.irte.voice.PocketEngine
 import dev.irte.voice.PocketRuntime
+import jp.stackchan.localvoicepoc.conversation.SentenceChunker
 import jp.stackchan.localvoicepoc.piper.SpeechSynthesizer
 import kotlin.math.roundToInt
 import jp.stackchan.localvoicepoc.voicevox.SynthesisGeneration
@@ -29,6 +30,7 @@ class PocketSynthesizer internal constructor(
     private var activeRun: Any? = null
     private var cancelHandoff: (() -> Unit)? = null
     override val isLoaded get() = loaded
+    override val tokenCount get() = engine?.tokenCount
 
     suspend fun load(installation: PocketInstallation) = withContext(Dispatchers.IO) {
         close()
@@ -64,20 +66,32 @@ class PocketSynthesizer internal constructor(
                                 active(); runtime.prepareRequest(::active); activeRun = run
                                 cancelHandoff = { this@callbackFlow.cancel(CancellationException("Pocket stopped")) }
                             }
-                            var samples = 0L
                             try {
-                                runtime.generate(text) { pcm ->
+                                // Previews and direct callers can bypass ConversationEngine.
+                                val segments = runtime.tokenCount?.let { counter ->
+                                    val splitter = SentenceChunker(tokenCount = counter)
+                                    splitter.push(text) + listOfNotNull(splitter.flush())
+                                } ?: listOf(text)
+                                for ((index, segment) in segments.withIndex()) {
+                                    if (index > 0) synchronized(controlLock) {
+                                        active()
+                                        runtime.prepareRequest(::active)
+                                    }
                                     active()
-                                    check(pcm.size == 1920) { "Pocket frame must contain 1920 samples" }
-                                    check(pcm.all { it.isFinite() }) { "Pocket decoder returned nonfinite PCM" }
-                                    samples += pcm.size
-                                    check(samples <= 24000L * 30) { "Pocket output exceeds 30 seconds" }
-                                    // Preserve the exact Float-to-PCM16 conversion used by the accepted phone build.
-                                    val pcm16 = ShortArray(pcm.size) { (pcm[it].coerceIn(-1f, 1f) * 32767).roundToInt().toShort() }
-                                    trySendBlocking(SpeechSynthesizer.AudioChunk(24000, pcm16)).getOrThrow()
-                                    active(); true
+                                    var samples = 0L
+                                    runtime.generate(segment) { pcm ->
+                                        active()
+                                        check(pcm.size == 1920) { "Pocket frame must contain 1920 samples" }
+                                        check(pcm.all { it.isFinite() }) { "Pocket decoder returned nonfinite PCM" }
+                                        samples += pcm.size
+                                        check(samples <= 24000L * 30) { "Pocket output exceeds 30 seconds" }
+                                        // Preserve the exact Float-to-PCM16 conversion used by the accepted phone build.
+                                        val pcm16 = ShortArray(pcm.size) { (pcm[it].coerceIn(-1f, 1f) * 32767).roundToInt().toShort() }
+                                        trySendBlocking(SpeechSynthesizer.AudioChunk(24000, pcm16)).getOrThrow()
+                                        active(); true
+                                    }
+                                    active()
                                 }
-                                active()
                             } finally { synchronized(controlLock) { if (activeRun === run) { activeRun = null; cancelHandoff = null } } }
                         }
                     }

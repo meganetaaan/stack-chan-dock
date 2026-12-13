@@ -260,7 +260,7 @@ class ConversationEngine(
             if (trace?.sentenceNs == null) trace?.sentenceNs = System.nanoTime()
             sentenceChannel.send(sentence)
         }
-        val chunker = SentenceChunker()
+        val chunker = SentenceChunker(tokenCount = synthesizer.tokenCount)
         var audioBegun = false
 
         val speaker = launch(Dispatchers.IO) {

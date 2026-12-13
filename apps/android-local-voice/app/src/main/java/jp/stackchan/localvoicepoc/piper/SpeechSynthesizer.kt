@@ -7,5 +7,7 @@ interface SpeechSynthesizer : AutoCloseable {
 
     val isLoaded: Boolean
     fun synthesize(text: String): Flow<AudioChunk>
+    /** Counts the normalized input including any punctuation added for synthesis. */
+    val tokenCount: ((String) -> Int)? get() = null
     fun cancel()
 }

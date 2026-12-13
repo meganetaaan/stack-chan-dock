@@ -14,6 +14,7 @@ import org.junit.Test
 class PocketSynthesizerTest {
     private class Runtime : PocketEngine {
         var active: () -> Unit = {}
+        override var tokenCount: ((String) -> Int)? = null
         var starts = 0; var closes = 0; var stops = 0
         var frames = 3; var pcm = FloatArray(1920) { .25f }
         var gate: (() -> Unit)? = null
@@ -172,4 +173,19 @@ class PocketSynthesizerTest {
         assertFalse(s.copy(ttsPreviewRunning=true).canStartModelMutation)
         assertEquals(listOf("PIPER","PIPER2","VOICEVOX","SANO","POCKET"), jp.stackchan.localvoicepoc.voicevox.TtsBackend.entries.map { it.name })
     }
+
+    @Test fun directSpeechCanExceedThirtySecondsAcrossSegments() = runBlocking { fixture { installation ->
+        val runtime = Runtime().apply {
+            tokenCount = { it.length + 1 }
+            frames = 200
+        }
+        val synth = PocketSynthesizer({ _, _ -> runtime }, {})
+        try {
+            synth.load(installation)
+            assertEquals(400, synth.synthesize("海".repeat(75)).count())
+            assertEquals(2, runtime.starts)
+        } finally {
+            synth.close()
+        }
+    } }
 }

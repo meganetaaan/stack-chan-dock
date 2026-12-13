@@ -14,6 +14,9 @@ class PocketRuntime(private val root:File,threads:Int,private var active:()->Uni
     private val sessions=linkedMapOf<String,OrtSession>()
     private val voice=linkedMapOf<String,OnnxTensor>()
     private var tokenizer=0L
+    // The LLM can be preparing the next segment while ONNX speaks the current one.
+    private val tokenizerLock = Any()
+    override val tokenCount: (String) -> Int = { source -> text.tokenCount(source) }
     private val cancelled=AtomicBoolean(false)
     private val runLock=Any()
     private var runOptions:OrtSession.RunOptions?=null
@@ -36,7 +39,12 @@ class PocketRuntime(private val root:File,threads:Int,private var active:()->Uni
             }
             voice.putAll(defaultVoice())
             tokenizer=PocketTokenizer.open(File(root,"tokenizer.model").absolutePath.toByteArray(Charsets.UTF_8))
-            text=PocketText(config.getJSONObject("replacements"),{s->PocketTokenizer.encode(tokenizer,s.toByteArray(Charsets.UTF_8))},{ids->String(PocketTokenizer.decode(tokenizer,ids),Charsets.UTF_8)})
+            text = PocketText(config.getJSONObject("replacements")) { source ->
+                synchronized(tokenizerLock) {
+                    check(tokenizer != 0L) { "Pocket tokenizer is closed" }
+                    PocketTokenizer.encode(tokenizer, source.toByteArray(Charsets.UTF_8))
+                }
+            }
         }catch(e:Throwable){close();throw e}
     }
     private fun defaultVoice(): Map<String,OnnxTensor> {
@@ -154,9 +162,9 @@ class PocketRuntime(private val root:File,threads:Int,private var active:()->Uni
     override fun generate(source:String,receive:(FloatArray)->Boolean) {
         require(source.length<=1000){"Pocket input exceeds 1000 characters; split the text"}
         require(source.none {it=='\u0000'}){"Pocket input contains NUL"}
-        check();val started=System.nanoTime();val chunks=text.chunks(source);val records=JSONArray();var noiseRow=0;var frames=0;var samples=0L
+        check();val started=System.nanoTime();val chunk=text.prepare(source);val records=JSONArray();var noiseRow=0;var frames=0;var samples=0L
         lastResult=JSONObject().put("seed",0).put("noise_source","fixed stock Torch seed0 normal draws, std=sqrt(0.3)").put("chunks",records)
-        try {for(chunk in chunks){
+        try {
             check();val record=JSONObject().put("text",chunk.text).put("token_ids",JSONArray(chunk.tokens.toList())).put("frames_after_eos",chunk.framesAfterEos).put("max_frames",chunk.maxFrames);records.put(record)
             val decInitial=decoderInitial()
             try {State("flow_lm_main",voice).use {main->State("mimi_decoder",decInitial).use {decoder->
@@ -190,10 +198,9 @@ class PocketRuntime(private val root:File,threads:Int,private var active:()->Uni
                 require(ended){"Pocket generation reached model length limit without EOS"}
                 record.put("eos_step",eosAt).put("complete",true)
             }}}finally{decInitial.values.forEach {it.close()}}
-        }
         lastResult.put("status","complete").put("frames",frames).put("samples",samples).put("sample_rate",24000).put("generation_ms",(System.nanoTime()-started)/1e6)
         }catch(e:Throwable){lastResult.put("status","failed").put("error",e.toString());throw e}
         finally{active={}}
     }
-    override fun close(){cancel();if(tokenizer!=0L){PocketTokenizer.close(tokenizer);tokenizer=0};voice.values.forEach {it.close()};voice.clear();sessions.values.forEach {it.close()};sessions.clear()}
+    override fun close(){cancel();synchronized(tokenizerLock) { if(tokenizer!=0L){PocketTokenizer.close(tokenizer);tokenizer=0} };voice.values.forEach {it.close()};voice.clear();sessions.values.forEach {it.close()};sessions.clear()}
 }
