@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keep the full enclosure and both feet inside the launcher mask. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="21%"
+    android:insetTop="22%"
+    android:insetRight="21%"
+    android:insetBottom="20%">
+    <bitmap android:src="@drawable/stack_chan_shishikawa" android:filter="true" android:gravity="fill" />
+</inset>

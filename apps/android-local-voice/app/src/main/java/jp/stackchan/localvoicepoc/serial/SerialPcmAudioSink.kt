@@ -3,6 +3,7 @@ package jp.stackchan.localvoicepoc.serial
 import jp.stackchan.localvoicepoc.audio.PcmAudioSink
 import jp.stackchan.localvoicepoc.diagnostics.PlaybackTraceSession
 import jp.stackchan.localvoicepoc.diagnostics.PlaybackTraceStore
+import jp.stackchan.localvoicepoc.diagnostics.PttTrace
 import jp.stackchan.localvoicepoc.util.StreamingPcmResampler
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -30,6 +31,8 @@ class SerialPcmAudioSink(
     private val outputSampleRate: Int = DEFAULT_OUTPUT_SAMPLE_RATE,
     private val playbackTraceStore: PlaybackTraceStore? = null,
 ) : PcmAudioSink, AutoCloseable {
+    override val usbOutput = true
+
     private sealed interface SpeakerItem {
         data class Caption(val payload: ByteArray) : SpeakerItem
         data class Pcm(val payload: ByteArray) : SpeakerItem
@@ -256,6 +259,11 @@ class SerialPcmAudioSink(
         senderFailure?.let { throw it }
         try {
             queue.send(item)
+            if (item is SpeakerItem.Pcm) {
+                kotlinx.coroutines.currentCoroutineContext()[PttTrace]?.let {
+                    if (it.queuedNs == null) it.queuedNs = System.nanoTime()
+                }
+            }
         } catch (error: Throwable) {
             throw (if (outbound === queue) senderFailure else null) ?: error
         }

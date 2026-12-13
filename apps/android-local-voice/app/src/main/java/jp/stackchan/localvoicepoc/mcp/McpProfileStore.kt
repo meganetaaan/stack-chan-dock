@@ -33,8 +33,9 @@ class McpProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     fun save(profile: McpProfile, bearerToken: String?) {
-        require(profile.connectorId.matches(Regex("[A-Za-z0-9_-]+"))) { "connector_idの形式が不正です" }
-        validateUrl(profile.serverUrl, profile.allowCleartext)
+        require(McpProfileValidation.validId(profile.connectorId)) { "接続IDに使用できない文字があります" }
+        val urlError = McpProfileValidation.urlError(profile.serverUrl, profile.allowCleartext)
+        require(urlError == null) { urlError.orEmpty() }
         val tokenPresent = when {
             bearerToken == null -> profile.hasBearerToken
             bearerToken.isBlank() -> false
@@ -64,21 +65,6 @@ class McpProfileStore(context: Context) {
             ?: error("MCPプロファイルが見つかりません: $connectorId")
         val token = preferences.getString(tokenKey(connectorId), null)?.let(::decrypt)
         return ResolvedMcpProfile(profile, token)
-    }
-
-    private fun validateUrl(url: String, allowCleartext: Boolean) {
-        val uri = java.net.URI(url)
-        require(uri.host != null) { "MCP URLが不正です" }
-        require(
-            uri.scheme == "https" ||
-                (
-                    uri.scheme == "http" &&
-                        allowCleartext &&
-                        uri.host.lowercase() in CLEARTEXT_MCP_HOSTS
-                    )
-        ) {
-            "HTTP接続には平文通信の明示許可が必要です"
-        }
     }
 
     private fun encrypt(value: String): String {
@@ -119,7 +105,6 @@ class McpProfileStore(context: Context) {
         const val KEY_ALIAS = "stackchan_mcp_profiles"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
-        val CLEARTEXT_MCP_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
     }
 }
 

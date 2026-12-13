@@ -21,73 +21,155 @@ fun ReferenceRecordingScreen(state:ReferenceRecordingState,microphoneGranted:Boo
     onSelectVoice:(String?)->Unit={},onCancelVoice:()->Unit={},
     onRequestDelete:(String)->Unit={},onCancelDelete:()->Unit={},onConfirmDelete:()->Unit={}) {
     var confirmExit by remember { mutableStateOf(false) }
-    LaunchedEffect(state.draft,state.phase) { if(state.draft==null&&state.phase!=RecordingPhase.RECORDING)confirmExit=false }
+    var confirmRetake by remember { mutableStateOf(false) }
+    LaunchedEffect(state.draft, state.phase) {
+        if (state.draft == null) {
+            confirmRetake = false
+            if (state.phase != RecordingPhase.RECORDING) confirmExit = false
+        }
+    }
     fun leave() {
-        if(state.phase==RecordingPhase.SAVING||state.phase==RecordingPhase.STOPPING||state.phase==RecordingPhase.DELETING)return
-        if(state.draft!=null||state.phase==RecordingPhase.RECORDING)confirmExit=true else onBack()
+        if (state.phase == RecordingPhase.SAVING || state.phase == RecordingPhase.STOPPING ||
+            state.phase == RecordingPhase.DELETING) return
+        if (state.draft != null || state.phase == RecordingPhase.RECORDING) confirmExit = true else onBack()
     }
     BackHandler { leave() }
-    Scaffold(snackbarHost={snackbarHostState?.let {SnackbarHost(it)}},topBar={TopAppBar(title={Text("声を録音")},navigationIcon={TextButton(onClick={leave()}){Text("戻る")}})}) {padding->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).imePadding().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+    val idle = state.phase == RecordingPhase.IDLE && !voices.busy
+    Scaffold(
+        snackbarHost = { snackbarHostState?.let { SnackbarHost(it) } },
+        topBar = {
+            TopAppBar(
+                title = { Text("自分の声を録音") },
+                navigationIcon = { TextButton(onClick = { leave() }) { Text("戻る") } },
+            )
+        },
+        bottomBar = {
+            if (state.phase == RecordingPhase.RECORDING || state.phase == RecordingPhase.PLAYING) {
+                RecordingTransport(state, onStop, onStopPlayback)
+            }
+        },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding).imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             item {
-                Text("静かな場所で、普段の声で読み上げてください。",style=MaterialTheme.typography.bodyLarge)
-                Text("録音はこの端末内に保存します。画面を離れると未保存の録音は破棄されます。",style=MaterialTheme.typography.bodySmall)
+                Text(
+                    "録音はこのスマホにだけ保存します。保存した録音はこの画面で削除できます。画面を離れると未保存の録音は消えます。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                        Text("読む台本",style=MaterialTheme.typography.titleMedium)
-                        Text(REFERENCE_SCRIPT,style=MaterialTheme.typography.bodyLarge)
-                        Text("目安は10〜20秒（最大60秒）です。自然な速さで話してください。",style=MaterialTheme.typography.bodySmall)
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                ) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("いつもの声で読んでみましょう", style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary)
+                        Text(REFERENCE_SCRIPT, style = MaterialTheme.typography.bodyLarge)
+                        Text("静かな場所で、10〜20秒を目安に。最大${REFERENCE_MAX_SECONDS}秒まで録音できます。",
+                            style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
             item {
-                Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    if(!microphoneGranted&&microphoneDenied) {
-                        Text("録音するにはマイクを許可してください。許可の画面が出ない場合は端末の設定で変更できます。")
-                        TextButton(onClick=onOpenPermissionSettings){Text("端末の設定を開く")}
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!microphoneGranted && microphoneDenied) {
+                        Text("マイクの使用を許可してください。許可の画面が出ない場合は端末の設定で変更できます。")
+                        TextButton(onClick = onOpenPermissionSettings) { Text("端末の設定を開く") }
                     }
-                    Text(when(state.phase){RecordingPhase.RECORDING->"録音中  ${state.durationMs/1000}秒";RecordingPhase.STOPPING->"停止しています";RecordingPhase.PLAYING->"再生しています";RecordingPhase.SAVING->"保存しています";RecordingPhase.DELETING->"録音を削除しています";RecordingPhase.IDLE->if(state.draft==null)"準備ができたら録音してください" else "録音できました  ${state.draft.durationMs/1000}秒"})
-                    if(state.phase==RecordingPhase.RECORDING)LinearProgressIndicator(progress={state.level},modifier=Modifier.fillMaxWidth())
-                    when(state.phase) {
-                        RecordingPhase.RECORDING->Button(onClick=onStop,modifier=Modifier.fillMaxWidth()){Text("録音を停止")}
-                        RecordingPhase.PLAYING->OutlinedButton(onClick=onStopPlayback,modifier=Modifier.fillMaxWidth()){Text("再生を停止")}
-                        RecordingPhase.IDLE->{
-                            if(state.draft==null)Button(onClick=onStart,enabled=!voices.busy,modifier=Modifier.fillMaxWidth()){Text(if(microphoneGranted)"録音を開始" else "マイクを許可")}
-                            else {
-                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick={onPlay(null)},enabled=!voices.busy,modifier=Modifier.weight(1f)){Text("試聴")}
-                                    OutlinedButton(onClick=onStart,enabled=!voices.busy,modifier=Modifier.weight(1f)){Text("録り直す")}
-                                }
-                                OutlinedTextField(value=state.name,onValueChange=onName,label={Text("録音の名前")},singleLine=true,
-                                    supportingText={Text("40文字まで")},modifier=Modifier.fillMaxWidth())
-                                Button(onClick=onSave,enabled=!voices.busy&&state.name.isNotBlank()&&state.name.codePointCount(0,state.name.length)<=40,modifier=Modifier.fillMaxWidth()){Text("名前を付けて保存")}
+                    when (state.phase) {
+                        RecordingPhase.RECORDING, RecordingPhase.PLAYING -> Unit
+                        RecordingPhase.STOPPING -> Text("録音を停止しています")
+                        RecordingPhase.SAVING -> Text("録音を保存しています")
+                        RecordingPhase.DELETING -> Text("録音を削除しています")
+                        RecordingPhase.IDLE -> if (state.draft == null) {
+                            Button(onClick = onStart, enabled = idle, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (microphoneGranted) "録音を開始" else "マイクを許可")
                             }
+                        } else {
+                            Text("録音できました　${state.draft.durationMs / 1000}秒")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { onPlay(null) }, enabled = idle, modifier = Modifier.weight(1f)) {
+                                    Text("試聴")
+                                }
+                                OutlinedButton(onClick = { confirmRetake = true }, enabled = idle, modifier = Modifier.weight(1f)) {
+                                    Text("録り直す")
+                                }
+                            }
+                            val length = state.name.codePointCount(0, state.name.length)
+                            OutlinedTextField(
+                                value = state.name,
+                                onValueChange = onName,
+                                label = { Text("録音の名前") },
+                                singleLine = true,
+                                isError = length > 40,
+                                supportingText = { Text(if (length > 40) "40文字以内で入力してください" else "$length / 40文字") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = onSave,
+                                enabled = idle && state.name.isNotBlank() && length <= 40,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("名前を付けて保存") }
                         }
-                        else->LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
                     }
-                    state.message?.let {Text(it,style=MaterialTheme.typography.bodyMedium)}
+                    state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 }
             }
-            item {jp.stackchan.localvoicepoc.pocket.PocketVoiceChoices(voices,canManageVoices,pocketReady,onImportEncoder,onSelectVoice,onCancelVoice)}
-            if(state.saved.isNotEmpty()) {
-                item {HorizontalDivider();Text("保存した録音",style=MaterialTheme.typography.titleMedium)}
-                items(state.saved,key={it.id}) {entry->
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f)){Text(entry.name);Text("${entry.durationMs/1000}秒",style=MaterialTheme.typography.bodySmall)}
-                        OutlinedButton(onClick={onPlay(entry.id)},enabled=!voices.busy&&state.phase==RecordingPhase.IDLE){Text("試聴")}
-                        TextButton(onClick={onRequestDelete(entry.id)},enabled=!voices.busy&&state.phase==RecordingPhase.IDLE&&state.deletePrompt==null,
-                            colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error)){Text("削除")}
+            if (pocketReady || voices.busy) {
+                item {
+                    jp.stackchan.localvoicepoc.pocket.PocketVoiceChoices(
+                        voices, canManageVoices, pocketReady, onImportEncoder, onSelectVoice, onCancelVoice,
+                    )
+                }
+            } else {
+                item {
+                    Text("録音を読み上げに使うには、設定の「声を選ぶ」でPocket 日本語を準備してください。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (state.saved.isNotEmpty()) {
+                item { Text("保存した録音", style = MaterialTheme.typography.titleMedium) }
+                items(state.saved, key = { it.id }) { entry ->
+                    HorizontalDivider()
+                    Text(entry.name, modifier = Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                    Text("${entry.durationMs / 1000}秒", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onPlay(entry.id) }, enabled = idle) { Text("試聴") }
+                        TextButton(
+                            onClick = { onRequestDelete(entry.id) },
+                            enabled = idle && state.deletePrompt == null,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text("削除") }
                     }
-                    val created=voices.profiles.any {it.recordingId==entry.id}
-                    OutlinedButton(onClick={onCreateVoice(entry.id)},enabled=canManageVoices&&voices.encoderReady&&!created) {
-                        Text(if(created)"この録音の声は作成済み" else "この録音から声を作る")
+                    if (pocketReady) {
+                        val created = voices.profiles.any { it.recordingId == entry.id }
+                        OutlinedButton(
+                            onClick = { onCreateVoice(entry.id) },
+                            enabled = canManageVoices && voices.encoderReady && !created,
+                        ) { Text(if (created) "この録音の声は作成済み" else "この録音から声を作る") }
                     }
                 }
             }
-            item {Spacer(Modifier.height(24.dp))}
         }
+    }
+    if (confirmRetake) {
+        AlertDialog(
+            onDismissRequest = { confirmRetake = false },
+            title = { Text("録り直しますか？") },
+            text = { Text("今の未保存の録音は消えます。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRetake = false
+                    onStart()
+                }) { Text("録り直す") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRetake = false }) { Text("キャンセル") } },
+        )
     }
     state.deletePrompt?.let { entry ->
         AlertDialog(onDismissRequest=onCancelDelete,title={Text("録音を削除しますか？")},
@@ -99,6 +181,24 @@ fun ReferenceRecordingScreen(state:ReferenceRecordingState,microphoneGranted:Boo
         text={Text("未保存の録音は破棄されます。保存した録音は残ります。")},
         confirmButton={TextButton(onClick={confirmExit=false;onBack()}){Text("破棄して閉じる")}},
         dismissButton={TextButton(onClick={confirmExit=false}){Text("続ける")}})
+}
+
+@Composable
+private fun RecordingTransport(state: ReferenceRecordingState, onStop: () -> Unit, onStopPlayback: () -> Unit) {
+    Surface(tonalElevation = 3.dp) {
+        Column(
+            Modifier.navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (state.phase == RecordingPhase.RECORDING) {
+                Text("録音中　${state.durationMs / 1000}秒", style = MaterialTheme.typography.titleMedium)
+                LinearProgressIndicator(progress = { state.level }, modifier = Modifier.fillMaxWidth())
+                Button(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("録音を停止") }
+            } else {
+                OutlinedButton(onClick = onStopPlayback, modifier = Modifier.fillMaxWidth()) { Text("再生を停止") }
+            }
+        }
+    }
 }
 
 @Preview(name="声の録音・台本",showBackground=true,widthDp=344,heightDp=760,fontScale=1.5f)

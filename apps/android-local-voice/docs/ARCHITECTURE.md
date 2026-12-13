@@ -80,6 +80,10 @@ MCP実行は承認・準備と副作用dispatchを分け、承認中は世代遷
 `stackchan.event.v1`の`conversation.start`は自動会話を開始し、`conversation.stop`は現在の会話を停止します。
 同じ`requestId`の再送には直近64件から同一の`conversation.result`を返し、操作を重複実行しません。
 
+物理 PTT は `EVENT` と `PTT` が両端で有効な場合に、`ptt.start`、`ptt.finish`、`ptt.cancel` を `turnId` で対応づけます。
+[日本語の逐次認識](PTT_VOSK.md)はスマホと USB の録音を同じ認識器に渡します。終了操作で残りを処理し、確定した発話だけを LLM に送ります。
+[計測ログ](PTT_LATENCY.md)は認識確定、LLM、合成、出力キューを区別します。
+
 `type: function`はｽﾀｯｸﾁｬﾝ側で実行します。
 `type: mcp`はAndroidが公式Kotlin SDKを使ってStreamable HTTPサーバーへ接続し、必要なら画面上で実行承認を求めます。
 MCPのBearer tokenはAndroid Keystoreで保護し、USBイベントへ送信しません。

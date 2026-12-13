@@ -1,6 +1,7 @@
 package jp.stackchan.localvoicepoc.ui
 
 import jp.stackchan.localvoicepoc.SdkBootstrap
+import jp.stackchan.localvoicepoc.audio.ConversationAudioMode
 import jp.stackchan.localvoicepoc.conversation.ConversationPhase
 import jp.stackchan.localvoicepoc.model.GemmaModelManifest
 import jp.stackchan.localvoicepoc.model.GemmaModelSpec
@@ -88,6 +89,9 @@ data class MainUiState(
     val phase: ConversationPhase = ConversationPhase.IDLE,
     val audioLevel: Float = 0f,
     val automaticMode: Boolean = false,
+    val physicalPtt: Boolean = false,
+    val voskInstalled: Boolean = false,
+    val voskEnabled: Boolean = false,
     val usbStatus: UsbConnectionStatus = UsbConnectionStatus.DISCONNECTED,
     val usbError: String? = null,
     val mcpProfiles: List<McpProfile> = emptyList(),
@@ -143,6 +147,24 @@ data class MainUiState(
             jp.stackchan.localvoicepoc.audio.ConversationAudioMode.PHONE -> microphoneGranted
             jp.stackchan.localvoicepoc.audio.ConversationAudioMode.DOCK -> usbStatus == UsbConnectionStatus.READY
         }
+
+    // Re-preparing a model or voice in settings must not restart onboarding.
+    val afterAssetPreparation: AppStartupStatus
+        get() = if (startupStatus == AppStartupStatus.READY) AppStartupStatus.READY else AppStartupStatus.SETUP_REQUIRED
+
+    fun canFinishSetup(mode: ConversationAudioMode): Boolean =
+        (startupStatus == AppStartupStatus.SETUP_REQUIRED || startupStatus == AppStartupStatus.FAILED) &&
+            assetsReady && canStartModelMutation &&
+            (mode == ConversationAudioMode.PHONE || usbStatus == UsbConnectionStatus.READY)
+
+    fun setupErrorMessage(): String = when {
+        error?.contains("空き容量") == true || error?.contains("保存領域") == true ||
+            error?.contains("ENOSPC") == true ->
+            "保存する場所が足りません。スマホの空き容量を増やして、もう一度お試しください。"
+        setupStep == SetupStep.DEVICE -> "マイクを切り替えられませんでした。もう一度選んでください。"
+        setupStep == SetupStep.VOICE -> "声を準備できませんでした。接続を確認するか、設定で別の声を選んでください。"
+        else -> "データを準備できませんでした。Wi-Fiと空き容量を確認して、もう一度お試しください。"
+    }
 
     val setupStep: SetupStep
         get() = when {

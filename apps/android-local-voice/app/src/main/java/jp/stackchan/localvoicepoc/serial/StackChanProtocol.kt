@@ -52,9 +52,10 @@ object StackChanCapabilities {
     const val STREAM_ID = 1 shl 9
     const val EVENT = 1 shl 10
     const val STATUS_EXTENDED = 1 shl 11
+    const val PTT = 1 shl 12
     const val REQUIRED = MICROPHONE_PCM or SPEAKER_PCM or SPEAKER_CREDIT or SPEAKER_RATE_24000 or STREAM_ID
     const val ALL = REQUIRED or SPEAKER_RATE_8000 or SPEAKER_RATE_16000 or SPEAKER_TEXT or STATUS_ICON or
-        STREAM_ID or EVENT or STATUS_EXTENDED
+        STREAM_ID or EVENT or STATUS_EXTENDED or PTT
 }
 
 fun Int.hasStackChanCapability(capability: Int): Boolean = this and capability != 0

@@ -111,6 +111,35 @@ class SerialPcmAudioSourceTest {
         source.close()
     }
 
+    @Test
+    fun finishDeliversEveryFrameBeforeMicStoppedExactlyOnce() = runBlocking {
+        val transport = FakeUsbTransport(autoAcknowledgeStop = false)
+        val source = SerialPcmAudioSource(transport)
+        val received = mutableListOf<Byte>()
+        val done = async { source.pttChunks { false }.collect { received += it.last() } }
+        transport.awaitControlCount(StackChanControl.MIC_START, 1)
+        transport.emitControl(StackChanControl.MIC_STARTED)
+        transport.emitPcm(0, 1)
+        source.finishInput()
+        source.finishInput()
+        transport.awaitControlCount(StackChanControl.MIC_STOP, 1)
+        transport.emitPcm(1, 2)
+        transport.emitControl(StackChanControl.MIC_STOPPED)
+        withTimeout(1000) { done.await() }
+        org.junit.Assert.assertEquals(listOf<Byte>(1, 2), received)
+        org.junit.Assert.assertEquals(1, transport.sentControls.count { it == StackChanControl.MIC_STOP })
+        source.close()
+    }
+
+    @Test
+    fun releaseBeforeRegistrationDoesNotStartTheUsbMicrophone() = runBlocking {
+        val transport = FakeUsbTransport()
+        val source = SerialPcmAudioSource(transport)
+        withTimeout(1000) { source.pttChunks { true }.collect() }
+        assertTrue(transport.sentControls.isEmpty())
+        source.close()
+    }
+
     private class FakeUsbTransport(
         private val autoAcknowledgeStop: Boolean = true,
     ) : StackChanUsbTransport {

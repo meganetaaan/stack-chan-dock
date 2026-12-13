@@ -39,12 +39,14 @@ data class ConversationCommandResult(
 interface ConversationCommandHandler {
     suspend fun start(): ConversationCommandResult
     suspend fun stop(): ConversationCommandResult
+    fun onPtt(command: PttCommand, receivedNs: Long, generation: Long)
 }
 
 sealed interface RoutedStackChanEvent {
     data class RawRealtime(val value: JsonObject) : RoutedStackChanEvent
     data class Conversation(val request: ConversationRequest) : RoutedStackChanEvent
     data object UnsupportedApplication : RoutedStackChanEvent
+    data class Ptt(val command: PttCommand) : RoutedStackChanEvent
     data object Malformed : RoutedStackChanEvent
 }
 
@@ -58,10 +60,17 @@ object StackChanApplicationEventCodec {
         if (root.string("schema") != STACKCHAN_EVENT_SCHEMA) {
             return RoutedStackChanEvent.UnsupportedApplication
         }
+        val type = root.string("type")
+        if (type != null && type.startsWith("ptt.")) {
+            if (root.string("source") != "button") return RoutedStackChanEvent.UnsupportedApplication
+            val command = PttCommand.parse(type, root.string("turnId"))
+                ?: return RoutedStackChanEvent.UnsupportedApplication
+            return RoutedStackChanEvent.Ptt(command)
+        }
         val requestId = root.string("requestId")
             ?.takeIf(String::isNotEmpty)
             ?: return RoutedStackChanEvent.UnsupportedApplication
-        val operation = when (root.string("type")) {
+        val operation = when (type) {
             "conversation.start" -> {
                 if (root.string("source") != "headTouch" || root.string("gesture") != "forwardSwipe") {
                     return RoutedStackChanEvent.UnsupportedApplication

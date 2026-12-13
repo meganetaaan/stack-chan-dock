@@ -30,6 +30,7 @@ class StackChanNegotiationContractTest {
         assertEquals(StackChanCapabilities.EVENT, bits.getValue("event").jsonPrimitive.int)
         assertEquals(StackChanCapabilities.STATUS_EXTENDED, bits.getValue("statusExtended").jsonPrimitive.int)
 
+        assertEquals(StackChanCapabilities.PTT, bits.getValue("ptt").jsonPrimitive.int)
         var matchedDefaultVector = false
         fixture.getValue("helloPayloads").jsonArray.forEach { element ->
             val vector = element.jsonObject

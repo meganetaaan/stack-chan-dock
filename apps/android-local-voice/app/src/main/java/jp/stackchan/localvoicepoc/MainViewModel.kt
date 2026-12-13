@@ -1,6 +1,7 @@
 package jp.stackchan.localvoicepoc
 
 import android.app.Application
+import androidx.core.content.edit
 import jp.stackchan.localvoicepoc.audio.ConversationAudioMode
 import jp.stackchan.localvoicepoc.audio.AndroidMicrophoneSource
 import android.media.AudioManager
@@ -30,6 +31,8 @@ import jp.stackchan.localvoicepoc.realtime.RemoteConversationStartDecision
 import jp.stackchan.localvoicepoc.realtime.RemoteConversationState
 import jp.stackchan.localvoicepoc.realtime.decideRemoteConversationStart
 import jp.stackchan.localvoicepoc.realtime.stackChanStatusFor
+import jp.stackchan.localvoicepoc.realtime.PttCommand
+import jp.stackchan.localvoicepoc.realtime.RemotePtt
 import jp.stackchan.localvoicepoc.model.ModelComponent
 import jp.stackchan.localvoicepoc.model.ModelSetupManager
 import jp.stackchan.localvoicepoc.piper.PiperAssetStore
@@ -39,6 +42,8 @@ import jp.stackchan.localvoicepoc.voicevox.VoicevoxAssetStore
 import jp.stackchan.localvoicepoc.voicevox.playTtsPreview
 import jp.stackchan.localvoicepoc.audio.AndroidPcmAudioSink
 import jp.stackchan.localvoicepoc.speech.SherpaWhisperRecognizer
+import jp.stackchan.localvoicepoc.speech.PttModel
+import jp.stackchan.localvoicepoc.speech.VoskPttRecognizer
 import jp.stackchan.localvoicepoc.serial.SerialPcmAudioSink
 import jp.stackchan.localvoicepoc.serial.SerialPcmAudioSource
 import jp.stackchan.localvoicepoc.serial.StackChanCapabilities
@@ -88,6 +93,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingMcpApproval: CompletableDeferred<Boolean>? = null
     private lateinit var realtimeSession: RealtimeSessionController
     private val speechRecognizer = SherpaWhisperRecognizer()
+    private val vosk = VoskPttRecognizer(application.filesDir).apply { enabled = appPreferences.voskPtt }
     private val languageModel = SelectableLanguageModel(application, toolRegistry) {
         if (::realtimeSession.isInitialized) realtimeSession.instructions else ""
     }
@@ -109,11 +115,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val serialAudioSource = SerialPcmAudioSource(usbConnection)
     private val serialAudioSink = SerialPcmAudioSink(
         connection = usbConnection,
-        playbackTraceStore = playbackTraceStore,
+        playbackTraceStore = playbackTraceStore.takeIf { BuildConfig.VOICE_DIAGNOSTICS },
     )
     private val phoneSource = AndroidMicrophoneSource()
     private val phoneSink = AndroidPcmAudioSink()
-    private var foreground = false
+    @Volatile private var foreground = false
+    @Volatile private var conversationPageVisible = false
     private var audioOperation: Job? = null
     private val audioManager = application.getSystemService(Application.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
@@ -136,12 +143,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         synthesizer = synthesizer,
         speechRecognizer = speechRecognizer,
         languageModel = languageModel,
-        recognitionCaptureStore = recognitionCaptureStore,
+        recognitionCaptureStore = recognitionCaptureStore.takeIf { BuildConfig.VOICE_DIAGNOSTICS },
+        pttRecognizer = vosk,
+        batchPtt = { File(application.filesDir, "ptt-batch").isFile },
+        reportPtt = { android.util.Log.i("DockPTT", it) },
     )
 
     private val mutableState = MutableStateFlow(
         MainUiState(
             audioMode = appPreferences.audioMode(),
+            voskInstalled = vosk.installed,
+            voskEnabled = vosk.installed && vosk.enabled,
             selectedGemmaModel = gemmaPreferences.selected(),
             ttsBackend = runCatching { TtsBackend.valueOf(ttsPreferences.getString("backend", "PIPER")!!) }.getOrDefault(TtsBackend.PIPER),
             voicevoxAvailable = synthesizer.voicevoxAvailable,
@@ -162,6 +174,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var diagnosticSink: AndroidPcmAudioSink? = null
     @Volatile private var diagnosisShutdown = false
 
+    private val remotePtt = RemotePtt(
+        start = { _, receivedNs ->
+            val current = mutableState.value
+            conversationPageVisible && current.audioMode == ConversationAudioMode.DOCK &&
+                !current.automaticMode && beginPushToTalk(receivedNs)
+        },
+        finish = ::finishPushToTalk,
+        cancel = ::stopConversation,
+    )
+
     init {
         viewModelScope.launch {
             referenceRecorder.state.collect { recording ->
@@ -176,10 +198,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             conversationCommands = object : ConversationCommandHandler {
                 override suspend fun start(): ConversationCommandResult = handleRemoteConversationStart()
                 override suspend fun stop(): ConversationCommandResult = handleRemoteConversationStop()
+                override fun onPtt(command: PttCommand, receivedNs: Long, generation: Long) {
+                    remotePtt.accept(command, receivedNs, generation)
+                }
             },
             scope = viewModelScope,
         ).also { it.start() }
-        Log.i(TAG, "Voice diagnostics directory: ${voiceDiagnosticsDirectory.absolutePath}")
+        if (BuildConfig.VOICE_DIAGNOSTICS) Log.i(TAG, "Voice diagnostics directory: ${voiceDiagnosticsDirectory.absolutePath}")
         refreshPiperFiles()
         viewModelScope.launch {
             SdkBootstrap.status.collect { status ->
@@ -209,12 +234,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is StackChanUsbState.Error -> UsbConnectionStatus.ERROR to connectionState.message
                 }
                 mutableState.update { it.copy(usbStatus = status, usbError = error) }
+                remotePtt.connectionChanged((connectionState as? StackChanUsbState.Ready)?.generation)
                 lastStackChanStatus = null
                 if (connectionState is StackChanUsbState.Ready) {
                     syncStackChanStatus(mutableState.value.phase)
                 }
-                if (mutableState.value.audioMode == ConversationAudioMode.DOCK && status != UsbConnectionStatus.READY && mutableState.value.phase != ConversationPhase.IDLE) {
+                val current = mutableState.value
+                if (current.audioMode == ConversationAudioMode.DOCK && status != UsbConnectionStatus.READY &&
+                    current.phase != ConversationPhase.IDLE && !current.audioTransition
+                ) {
                     engine.stop()
+                }
+            }
+        }
+    }
+
+    fun selectPttRecognizer(enabled: Boolean) {
+        if (!mutableState.value.canStartModelMutation || !vosk.installed) return
+        vosk.enabled = enabled
+        appPreferences.voskPtt = enabled
+        mutableState.update { it.copy(voskEnabled = enabled) }
+    }
+
+    fun importPttModel(uri: Uri) {
+        if (!mutableState.value.canStartModelMutation || vosk.installed) return
+        mutableState.update { it.copy(modelSetupRunning = true, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    checkNotNull(app.contentResolver.openInputStream(uri)).use {
+                        PttModel.install(app.filesDir, it)
+                    }
+                }
+                vosk.enabled = true
+                appPreferences.voskPtt = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showError(IllegalStateException("Vosk の取込に失敗しました。公式の日本語 ZIP と空き容量を確認してください。"))
+            } finally {
+                mutableState.update {
+                    it.copy(modelSetupRunning = false, voskInstalled = vosk.installed, voskEnabled = vosk.installed && vosk.enabled)
                 }
             }
         }
@@ -224,7 +285,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = mutableState.value
         if (!current.canStartModelMutation) return
         val selectedModel = current.selectedGemmaModel
-        mutableState.update { it.copy(modelSetupRunning = true, modelsReady = false, error = null) }
+        mutableState.update {
+            it.copy(
+                modelSetupRunning = true,
+                modelsReady = false,
+                modelProgress = ModelComponent.entries.associateWith { ComponentProgress() },
+                error = null,
+            )
+        }
         viewModelScope.launch {
             try {
                 modelManager.prepareAll(selectedModel) { progress ->
@@ -243,7 +311,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         modelSetupRunning = false,
                         modelsReady = true,
-                        startupStatus = AppStartupStatus.SETUP_REQUIRED,
+                        startupStatus = it.afterAssetPreparation,
                         error = null,
                     )
                 }
@@ -325,7 +393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadPocketWithVoice(pocketStore.current())
                     mutableState.update { it.copy(pocketLoaded = true, pocketProgress = ComponentProgress("準備完了", 1f)) }
                 }
-                ttsPreferences.edit().putString("backend", backend.name).apply()
+                ttsPreferences.edit { putString("backend", backend.name) }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 showError(error)
@@ -702,6 +770,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopConversation() {
         if (mutableState.value.audioTransition) return
+        remotePtt.clearActive()
         mutableState.update { it.copy(audioTransition = true) }
         audioOperation = viewModelScope.launch {
             try { engine.stop() }
@@ -712,7 +781,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             finally {
                 releaseAudioFocus()
-                mutableState.update { it.copy(audioTransition = false, phase = ConversationPhase.IDLE, audioLevel = 0f, assistantDraft = "") }
+                mutableState.update { it.copy(audioTransition = false, phase = ConversationPhase.IDLE, physicalPtt = false, audioLevel = 0f, assistantDraft = "") }
             }
         }
     }
@@ -720,6 +789,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAudioMode(mode: ConversationAudioMode) {
         val current = mutableState.value
         if (current.audioMode == mode || !current.canChangeAudioMode) return
+        switchAudioMode(mode)
+    }
+
+    private fun switchAudioMode(mode: ConversationAudioMode, onSwitched: () -> Unit = {}) {
+        remotePtt.clearActive()
         mutableState.update { it.copy(audioTransition = true, error = null) }
         stopVoicePreview()
         audioOperation = viewModelScope.launch {
@@ -729,6 +803,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (mode == ConversationAudioMode.PHONE) phoneSink else serialAudioSink)
                 appPreferences.saveAudioMode(mode)
                 mutableState.update { it.copy(audioMode = mode, phase = ConversationPhase.IDLE, audioLevel = 0f, assistantDraft = "") }
+                onSwitched()
             } catch (error: CancellationException) { throw error
             } catch (error: Throwable) {
                 Log.w(TAG, "Could not change audio mode", error)
@@ -889,24 +964,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         focusRequest = null
     }
 
+    fun onConversationPageVisible(visible: Boolean) {
+        if (conversationPageVisible == visible) return
+        conversationPageVisible = visible
+        val current = mutableState.value
+        if (!visible && current.physicalPtt &&
+            (current.phase == ConversationPhase.CONNECTING || current.phase == ConversationPhase.RECORDING)
+        ) {
+            stopConversation()
+        }
+    }
+
     fun startPushToTalk() {
-        if (!canStartConversation()) return
-        runCatching {
-            mutableState.update { it.copy(error = null, phase = ConversationPhase.CONNECTING) }
-            engine.startPushToTalk()
+        beginPushToTalk(null)
+    }
+
+    private fun beginPushToTalk(remoteStartNs: Long?): Boolean {
+        if (!canStartConversation()) return false
+        return runCatching {
+            mutableState.update {
+                it.copy(error = null, phase = ConversationPhase.CONNECTING, physicalPtt = remoteStartNs != null)
+            }
+            engine.startPushToTalk(remoteStartNs)
         }
             .onFailure { error ->
                 releaseAudioFocus()
-                mutableState.update { it.copy(phase = ConversationPhase.IDLE) }
+                mutableState.update { it.copy(phase = ConversationPhase.IDLE, physicalPtt = false) }
                 showError(error)
                 viewModelScope.launch { syncStackChanStatus(mutableState.value.phase) }
-            }
+            }.isSuccess
     }
 
     fun stopPushToTalkAndProcess() {
-        if (mutableState.value.audioTransition || mutableState.value.phase != ConversationPhase.RECORDING) return
+        val releasedNs = System.nanoTime()
+        val current = mutableState.value
+        if (current.physicalPtt || current.audioTransition || current.phase != ConversationPhase.RECORDING) return
+        finishPushToTalk(releasedNs)
+    }
+
+    private fun finishPushToTalk(releasedNs: Long) {
+        // A short physical press can end before MIC_STARTED.
+        if (mutableState.value.audioTransition) return
         mutableState.update { it.copy(phase = ConversationPhase.TRANSCRIBING) }
-        engine.stopPushToTalkAndProcess()
+        engine.stopPushToTalkAndProcess(releasedNs)
     }
 
     fun clearError() {
@@ -961,20 +1061,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun finishSetup() {
+    fun finishSetup(mode: ConversationAudioMode) {
         val current = mutableState.value
-        if (!current.modelsReady || !current.voiceReady) return
+        if (!current.canFinishSetup(mode)) return
+        if (mode == current.audioMode) completeSetup() else switchAudioMode(mode, ::completeSetup)
+    }
+
+    private fun completeSetup() {
         appPreferences.markOnboardingComplete()
         mutableState.update {
             it.copy(
                 startupStatus = AppStartupStatus.READY,
                 startupMessage = "会話の準備ができました",
+                error = null,
             )
         }
     }
 
     fun retryStartup() {
-        if (mutableState.value.sdkStatus !is SdkBootstrap.Status.Ready) return
+        val current = mutableState.value
+        if (current.startupStatus != AppStartupStatus.FAILED) return
+        if (current.sdkStatus is SdkBootstrap.Status.Failed) {
+            mutableState.update {
+                it.copy(startupStatus = AppStartupStatus.CHECKING, startupMessage = "アプリを起動しています", error = null)
+            }
+            SdkBootstrap.initialize(getApplication())
+            return
+        }
+        if (!current.canStartModelMutation) return
         startupAttempted = false
         restorePreparedAssetsIfAvailable()
     }
@@ -1056,7 +1170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         piperBusy = false,
                         piperLoaded = true,
-                        startupStatus = AppStartupStatus.SETUP_REQUIRED,
+                        startupStatus = it.afterAssetPreparation,
                         piperProgress = ComponentProgress(stage = "準備完了", fraction = 1f),
                         error = null,
                     )
@@ -1093,21 +1207,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun restorePreparedAssetsIfAvailable() {
         if (startupAttempted) return
         startupAttempted = true
-        viewModelScope.launch { restorePreparedAssets() }
+        viewModelScope.launch {
+            mutableState.update {
+                it.copy(
+                    startupStatus = AppStartupStatus.CHECKING,
+                    startupMessage = "保存したデータを確認しています",
+                    modelSetupRunning = true,
+                    error = null,
+                )
+            }
+            try {
+                restorePreparedAssets()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                mutableState.update {
+                    it.copy(
+                        modelSetupRunning = false,
+                        piperBusy = false,
+                        startupStatus = AppStartupStatus.FAILED,
+                        startupMessage = "保存したデータを読み込めませんでした",
+                        error = error.message ?: error::class.java.simpleName,
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun restorePreparedAssets() {
-        mutableState.update { it.copy(modelSetupRunning = true) }
         val selectedModel = mutableState.value.selectedGemmaModel
-        val modelAssetsReady = runCatching { modelManager.hasPreparedAssets(selectedModel) }.getOrDefault(false)
+        val modelAssetsReady = modelManager.hasPreparedAssets(selectedModel)
         val backend = mutableState.value.ttsBackend
         synthesizer.select(backend)
-        val piperAssetsReady = when (backend) { TtsBackend.PIPER, TtsBackend.PIPER2 -> piperStore.current().isComplete; TtsBackend.VOICEVOX -> voicevoxStore.isReady(); TtsBackend.SANO -> sanoStore.isReady(); TtsBackend.POCKET -> pocketStore.isReady() }
-        val runtimeReady = when (backend) { TtsBackend.PIPER -> synthesizer.runtimeAvailable; TtsBackend.PIPER2 -> synthesizer.piper2Available; TtsBackend.VOICEVOX -> synthesizer.voicevoxAvailable; TtsBackend.SANO -> synthesizer.sanoAvailable; TtsBackend.POCKET -> synthesizer.pocketAvailable }
+        val voiceAssetsReady = withContext(Dispatchers.IO) {
+            when (backend) {
+                TtsBackend.PIPER, TtsBackend.PIPER2 -> piperStore.current().isComplete
+                TtsBackend.VOICEVOX -> voicevoxStore.isReady()
+                TtsBackend.SANO -> sanoStore.isReady()
+                TtsBackend.POCKET -> pocketStore.isReady()
+            }
+        }
+        val runtimeReady = when (backend) {
+            TtsBackend.PIPER -> synthesizer.runtimeAvailable
+            TtsBackend.PIPER2 -> synthesizer.piper2Available
+            TtsBackend.VOICEVOX -> synthesizer.voicevoxAvailable
+            TtsBackend.SANO -> synthesizer.sanoAvailable
+            TtsBackend.POCKET -> synthesizer.pocketAvailable
+        }
         if (
             decideStartupAssets(
                 modelAssetsReady,
-                piperAssetsReady,
+                voiceAssetsReady,
                 runtimeReady,
             ) == StartupAssetDecision.SETUP_REQUIRED
         ) {
@@ -1118,84 +1268,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startupMessage = "初回セットアップが必要です",
                 )
             }
+            // Resume an interrupted setup at voice selection if both conversation files are local.
+            if (modelAssetsReady) prepareModels()
             return
         }
 
         mutableState.update {
             it.copy(
                 startupStatus = AppStartupStatus.RESTORING,
-                startupMessage = if (appPreferences.isOnboardingComplete()) {
-                    "会話モデルを読み込んでいます"
-                } else {
-                    "保存済みの会話モデルを読み込んでいます"
-                },
+                startupMessage = "会話のデータを読み込んでいます",
                 modelSetupRunning = true,
                 piperBusy = true,
                 error = null,
             )
         }
-        viewModelScope.launch {
-            try {
-                modelManager.prepareAll(selectedModel) { progress ->
-                    mutableState.update { current ->
-                        current.copy(
-                            modelProgress = current.modelProgress + (
-                                progress.component to ComponentProgress(progress.stage, progress.fraction)
-                            ),
-                        )
-                    }
-                }
-                mutableState.update {
-                    it.copy(
-                        modelsReady = true,
-                        modelSetupRunning = false,
-                        startupMessage = "音声を読み込んでいます",
-                    )
-                }
-                when (backend) {
-                    TtsBackend.PIPER, TtsBackend.PIPER2 -> synthesizer.load(piperStore.current())
-                    TtsBackend.VOICEVOX -> synthesizer.loadVoicevox(voicevoxStore.current())
-                    TtsBackend.SANO -> synthesizer.loadSano(sanoStore.current())
-                    TtsBackend.POCKET -> loadPocketWithVoice(pocketStore.current())
-                }
-                appPreferences.markOnboardingComplete()
-                mutableState.update {
-                    it.copy(
-                        piperLoaded = backend.isPiper,
-                        voicevoxLoaded = backend == TtsBackend.VOICEVOX,
-                        sanoLoaded = backend == TtsBackend.SANO,
-                        pocketLoaded = backend == TtsBackend.POCKET,
-                        pocketProgress = ComponentProgress("準備完了", 1f),
-                        sanoProgress = ComponentProgress("準備完了", 1f),
-                        voicevoxProgress = ComponentProgress("準備完了", 1f),
-                        piperBusy = false,
-                        piperProgress = ComponentProgress("準備完了", 1f),
-                        startupStatus = AppStartupStatus.READY,
-                        startupMessage = "会話の準備ができました",
-                    )
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                mutableState.update {
-                    it.copy(
-                        modelSetupRunning = false,
-                        piperBusy = false,
-                        startupStatus = AppStartupStatus.FAILED,
-                        startupMessage = "保存済みデータを読み込めませんでした",
-                        error = error.message ?: error::class.java.simpleName,
-                    )
-                }
+        modelManager.prepareAll(selectedModel) { progress ->
+            mutableState.update { current ->
+                current.copy(
+                    modelProgress = current.modelProgress + (
+                        progress.component to ComponentProgress(progress.stage, progress.fraction)
+                    ),
+                )
             }
+        }
+        mutableState.update {
+            it.copy(
+                modelsReady = true,
+                modelSetupRunning = false,
+                startupMessage = "音声を読み込んでいます",
+            )
+        }
+        when (backend) {
+            TtsBackend.PIPER, TtsBackend.PIPER2 -> synthesizer.load(piperStore.current())
+            TtsBackend.VOICEVOX -> synthesizer.loadVoicevox(voicevoxStore.current())
+            TtsBackend.SANO -> synthesizer.loadSano(sanoStore.current())
+            TtsBackend.POCKET -> loadPocketWithVoice(pocketStore.current())
+        }
+        val onboarded = appPreferences.isOnboardingComplete()
+        mutableState.update {
+            it.copy(
+                piperLoaded = backend.isPiper,
+                voicevoxLoaded = backend == TtsBackend.VOICEVOX,
+                sanoLoaded = backend == TtsBackend.SANO,
+                pocketLoaded = backend == TtsBackend.POCKET,
+                pocketProgress = ComponentProgress("準備完了", 1f),
+                sanoProgress = ComponentProgress("準備完了", 1f),
+                voicevoxProgress = ComponentProgress("準備完了", 1f),
+                piperBusy = false,
+                piperProgress = ComponentProgress("準備完了", 1f),
+                startupStatus = if (onboarded) AppStartupStatus.READY else AppStartupStatus.SETUP_REQUIRED,
+                startupMessage = "会話の準備ができました",
+            )
         }
     }
 
     private suspend fun handleConversationEvent(event: ConversationEvent) {
         when (event) {
             is ConversationEvent.PhaseChanged -> {
+                if (event.phase == ConversationPhase.IDLE) {
+                    if (engine.hasSession) return
+                    remotePtt.clearActive()
+                }
                 mutableState.update {
                     it.copy(
                         phase = event.phase,
+                        assistantDraft = if (event.phase == ConversationPhase.IDLE) "" else it.assistantDraft,
+                        physicalPtt = it.physicalPtt && event.phase != ConversationPhase.IDLE,
                         audioLevel = if (event.phase == ConversationPhase.IDLE) 0f else it.audioLevel,
                     )
                 }
@@ -1222,7 +1360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             is ConversationEvent.Failure -> {
-                Log.w(TAG, "Conversation failed", event.cause)
+                Log.w(TAG, "Conversation failed: ${event.cause?.javaClass?.simpleName}")
                 showError(IllegalStateException(if (event.cause is SecurityException) "マイクの使用を許可してください" else if (event.message.startsWith("録音")) event.message else "会話を続けられませんでした。停止して、もう一度お試しください"))
                 syncStackChanStatus(mutableState.value.phase)
             }
@@ -1231,12 +1369,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun handleRemoteConversationStart(): ConversationCommandResult {
         val current = mutableState.value
-        if (!foreground || current.audioTransition || current.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
+        if (!foreground || !conversationPageVisible || current.audioTransition || current.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
             return ConversationCommandResult(false, RemoteConversationState.BLOCKED, "接続端末モードの会話画面で開始してください")
         }
         when (
             val decision = decideRemoteConversationStart(
-                pipelineReady = current.pipelineReady,
+                pipelineReady = current.startupStatus == AppStartupStatus.READY && current.pipelineReady,
                 automaticMode = current.automaticMode,
                 phase = current.phase,
             )
@@ -1273,6 +1411,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun handleRemoteConversationStop(): ConversationCommandResult = if (mutableState.value.audioMode != ConversationAudioMode.DOCK || referenceRecorder.state.value.open || referenceVoices.state.value.busy) {
         ConversationCommandResult(false, RemoteConversationState.BLOCKED, "接続端末モードを選んでください")
     } else try {
+        remotePtt.clearActive()
         engine.stop()
         ConversationCommandResult(true, RemoteConversationState.STANDBY)
     } catch (cancelled: CancellationException) {

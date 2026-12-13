@@ -1,7 +1,17 @@
 package jp.stackchan.localvoicepoc.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.rotate
+import androidx.compose.material3.Surface
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,19 +21,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,9 +43,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -49,7 +54,9 @@ import androidx.core.net.toUri
 import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +66,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -69,13 +75,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import com.composables.icons.lucide.R as LucideR
-import jp.stackchan.localvoicepoc.R
 import jp.stackchan.localvoicepoc.SdkBootstrap
 import jp.stackchan.localvoicepoc.conversation.ConversationPhase
 import jp.stackchan.localvoicepoc.model.GemmaModelManifest
 import jp.stackchan.localvoicepoc.model.GemmaModelSpec
 import jp.stackchan.localvoicepoc.model.ModelComponent
 import jp.stackchan.localvoicepoc.mcp.McpProfile
+import jp.stackchan.localvoicepoc.mcp.McpProfileValidation
 import jp.stackchan.localvoicepoc.piper.PiperAssetLinks
 import java.util.Locale
 import jp.stackchan.localvoicepoc.voicevox.TtsBackend
@@ -105,7 +111,7 @@ fun StackChanScreen(
     onSaveMcpProfile: (McpProfile, String?) -> Unit = { _, _ -> },
     onDeleteMcpProfile: (String) -> Unit = {},
     onResolveMcpApproval: (Boolean) -> Unit = {},
-    onFinishSetup: () -> Unit,
+    onFinishSetup: (ConversationAudioMode) -> Unit,
     onRetryStartup: () -> Unit,
     onDismissError: () -> Unit,
     onImportReferenceEncoder: () -> Unit = {},
@@ -142,19 +148,33 @@ fun StackChanScreen(
     onPreviewVoice: () -> Unit = {},
     onStopVoicePreview: () -> Unit = {},
     onDiagnoseVoicevox: () -> Unit = {},
+    onConversationPageVisible: (Boolean) -> Unit = {},
+    onPickPttModel: () -> Unit = {},
+    onSelectPttRecognizer: (Boolean) -> Unit = {},
 ) {
     var page by rememberSaveable { mutableStateOf(AppPage.CONVERSATION) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(state.error, state.startupStatus) {
+    LaunchedEffect(state.error, state.startupStatus, page) {
+        if (page != AppPage.SETTINGS && state.startupStatus != AppStartupStatus.READY) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
-        if (state.error != null) {
-            snackbarHostState.showSnackbar(if (page == AppPage.SETTINGS || message.startsWith("ほかの音声") || message.startsWith("マイク") || message.startsWith("録音")) message else "会話を続けられませんでした。設定を確認して、もう一度お試しください")
-            onDismissError()
+        val feedback = when {
+            page == AppPage.SETTINGS || message.startsWith("ほかの音声") ||
+                message.startsWith("マイク") || message.startsWith("録音") -> message
+            state.audioMode == ConversationAudioMode.DOCK && state.usbStatus != UsbConnectionStatus.READY ->
+                "USB接続を確認するか、スマホに切り替えてください"
+            !state.assetsReady -> "設定で会話データと声の準備を確認してください"
+            else -> "会話が途切れました。もう一度話しかけてください"
         }
+        snackbarHostState.showSnackbar(feedback)
+        onDismissError()
     }
 
-    BackHandler(enabled = page == AppPage.SETTINGS) { page = AppPage.CONVERSATION }
+    val leaveSettings = {
+        if (state.ttsPreviewRunning || state.voicevoxDiagnosticRunning) onStopVoicePreview()
+        page = AppPage.CONVERSATION
+    }
+    BackHandler(enabled = page == AppPage.SETTINGS && !state.referenceRecording.open, onBack = leaveSettings)
     if (state.referenceRecording.open) {
         val context = LocalContext.current
         jp.stackchan.localvoicepoc.recording.ReferenceRecordingScreen(state.referenceRecording,state.microphoneGranted,
@@ -172,11 +192,13 @@ fun StackChanScreen(
     } else if (page == AppPage.SETTINGS) {
         SettingsScreen(
             state = state,
-            onBack = { page = AppPage.CONVERSATION },
+            onBack = leaveSettings,
             onRetryStartup = onRetryStartup,
             onOpenReferenceRecording = onOpenReferenceRecording,
             onGemmaModelSelected = onGemmaModelSelected,
             onPrepareModels = onPrepareModels,
+            onPickPttModel = onPickPttModel,
+            onSelectPttRecognizer = onSelectPttRecognizer,
             onPickPiperModel = onPickPiperModel,
             onPickPiperConfig = onPickPiperConfig,
             onPickDictionary = onPickDictionary,
@@ -202,11 +224,32 @@ fun StackChanScreen(
             onStopVoicePreview = onStopVoicePreview,
             onDiagnoseVoicevox = onDiagnoseVoicevox,
         )
+    } else if (state.startupStatus == AppStartupStatus.CHECKING || state.startupStatus == AppStartupStatus.RESTORING) {
+        StartupScreen(state)
+    } else if (state.startupStatus == AppStartupStatus.FAILED && !state.assetsReady) {
+        StartupFailureScreen(state, onRetryStartup) { page = AppPage.SETTINGS }
+    } else if (state.startupStatus != AppStartupStatus.READY) {
+        SetupScreen(
+            state = state,
+            onPrepareModels = onPrepareModels,
+            onPrepareRecommendedPiper = onPrepareRecommendedPiper,
+            onLoadPiper = onLoadPiper,
+            onRetryUsbConnection = onRetryUsbConnection,
+            onFinishSetup = onFinishSetup,
+            onOpenSettings = { page = AppPage.SETTINGS },
+        )
     } else {
+        DisposableEffect(Unit) {
+            onConversationPageVisible(true)
+            onDispose { onConversationPageVisible(false) }
+        }
         ConversationScreen(
             state = state,
             onAudioModeSelected = onAudioModeSelected,
-            onOpenSettings = { page = AppPage.SETTINGS },
+            onOpenSettings = {
+                onConversationPageVisible(false)
+                page = AppPage.SETTINGS
+            },
             onAutomaticModeChanged = onAutomaticModeChanged,
             onStartAutomatic = onStartAutomatic,
             onStopConversation = onStopConversation,
@@ -229,7 +272,7 @@ fun StackChanScreen(
             onDismissRequest = onDismissVoicevoxTerms,
             title = { Text("VOICEVOX:ずんだもん の利用規約") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("音声の利用・公開には VOICEVOX:ずんだもん のクレジットが必要です。モデル・runtime・音源の規約を確認してください。")
                     listOf("モデル規約" to VoicevoxAssets.MODEL_TERMS, "runtime規約" to VoicevoxAssets.RUNTIME_TERMS,
                         "ずんだもん音源規約" to VoicevoxAssets.CHARACTER_TERMS).forEach { (label, url) ->
@@ -252,7 +295,7 @@ fun StackChanScreen(
             onDismissRequest = { onResolveMcpApproval(false) },
             title = { Text("MCPツールを実行しますか？") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("接続先: ${request.serverLabel}")
                     Text("ツール: ${request.toolName}")
                     Text(request.arguments.toString(), style = MaterialTheme.typography.bodySmall)
@@ -266,209 +309,175 @@ fun StackChanScreen(
 
 @Composable
 private fun StartupScreen(state: MainUiState) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(32.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            StackChanFace(88.dp)
-            Spacer(Modifier.height(28.dp))
-            CircularProgressIndicator(modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
-            Spacer(Modifier.height(20.dp))
-            Text(
-                text = state.startupMessage,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (state.startupStatus == AppStartupStatus.RESTORING) {
-                Spacer(Modifier.height(20.dp))
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    progress = { restoreProgress(state) },
-                )
+    SetupPage {
+        SetupTitle("ｽﾀｯｸﾁｬﾝ", state.startupMessage)
+        if (state.startupStatus == AppStartupStatus.RESTORING) {
+            LinearProgressIndicator(progress = { restoreProgress(state) }, modifier = Modifier.fillMaxWidth())
+        } else {
+            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+        }
+    }
+}
+
+@Composable
+private fun StartupFailureScreen(state: MainUiState, onRetry: () -> Unit, onOpenSettings: () -> Unit) {
+    SetupPage {
+        SetupTitle(state.startupMessage, "ほかのアプリを閉じて、もう一度お試しください。")
+        Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            Text("もう一度試す")
+        }
+        if (state.sdkStatus is SdkBootstrap.Status.Ready) {
+            TextButton(onClick = onOpenSettings) { Text("設定でデータを確認") }
+        }
+    }
+}
+
+@Composable
+private fun SetupPage(content: @Composable () -> Unit) {
+    Scaffold { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            item {
+                Column(
+                    modifier = Modifier.widthIn(max = 496.dp).fillMaxWidth().padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    StackChanFace(112.dp)
+                    content()
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StartupFailureScreen(state: MainUiState, onRetry: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            LucideIcon(LucideR.drawable.lucide_ic_triangle_alert, "読込エラー", Modifier.size(44.dp))
-            Spacer(Modifier.height(16.dp))
-            Text(state.startupMessage, style = MaterialTheme.typography.titleLarge)
-            state.error?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
-            }
-            Spacer(Modifier.height(24.dp))
-            Button(onClick = onRetry) {
-                LucideIcon(LucideR.drawable.lucide_ic_refresh_cw, null)
-                Spacer(Modifier.width(8.dp))
-                Text("もう一度読み込む")
-            }
-        }
-    }
+private fun SetupTitle(title: String, description: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    )
+    Text(
+        description,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SetupScreen(
     state: MainUiState,
-    onGemmaModelSelected: (String) -> Unit,
     onPrepareModels: () -> Unit,
     onPrepareRecommendedPiper: () -> Unit,
+    onLoadPiper: () -> Unit,
     onRetryUsbConnection: () -> Unit,
-    onFinishSetup: () -> Unit,
-    onDismissError: () -> Unit,
-    onTtsBackendSelected: (TtsBackend) -> Unit = {},
-    onPrepareVoicevox: () -> Unit = {},
-    onPrepareSano: () -> Unit = {},
-    onPreparePocketPresets: () -> Unit = {},
-    onPreviewPocketVoice: (String?) -> Unit = {},
-    onRemovePocketPreset: (String) -> Unit = {},
-    onPreparePocket: () -> Unit = {},
-    onPickPocketAsset: () -> Unit = {},
-    onPickSanoAsset: () -> Unit = {},
-    onPreviewVoice: () -> Unit = {},
-    onStopVoicePreview: () -> Unit = {},
-    onDiagnoseVoicevox: () -> Unit = {},
+    onFinishSetup: (ConversationAudioMode) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("ｽﾀｯｸﾁｬﾝを準備") }) },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            item { SetupStepIndicator(state.setupStep) }
-            item { TtsSelector(state, onTtsBackendSelected) }
-            if (state.ttsBackend == TtsBackend.VOICEVOX) {
-                item { VoicevoxSetup(state, onPrepareVoicevox) }
-            } else if (state.ttsBackend == TtsBackend.POCKET) {
-                item { jp.stackchan.localvoicepoc.pocket.PocketSetup(state, onPreparePocket, onPickPocketAsset) }
-            } else if (state.ttsBackend == TtsBackend.SANO) {
-                item { jp.stackchan.localvoicepoc.sano.SanoSetup(state, onPrepareSano, onPickSanoAsset) }
-            }
-            item { TtsPreviewControls(state, onPreviewVoice, onStopVoicePreview, onDiagnoseVoicevox) }
-            item {
-                when (state.setupStep) {
-                    SetupStep.MODEL -> ModelSetupStep(state, onGemmaModelSelected, onPrepareModels)
-                    SetupStep.VOICE -> if (state.ttsBackend.isPiper) VoiceSetupStep(state, onPrepareRecommendedPiper)
-                    SetupStep.DEVICE -> DeviceSetupStep(state, onRetryUsbConnection, onFinishSetup)
-                }
-            }
-            state.error?.let { message ->
-                item { InlineError(message, onDismissError) }
-            }
-            item { Spacer(Modifier.height(24.dp)) }
-        }
-    }
-}
-
-@Composable
-private fun SetupStepIndicator(step: SetupStep) {
-    val active = step.ordinal
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        listOf("モデル", "音声", "接続").forEachIndexed { index, label ->
-            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(MaterialTheme.shapes.extraSmall)
-                        .background(
-                            if (index <= active) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                )
-                Spacer(Modifier.height(6.dp))
+    // Reset scroll position for each step on small screens.
+    androidx.compose.runtime.key(state.setupStep) {
+        SetupPage {
+            Text(
+                "はじめの準備　${state.setupStep.ordinal + 1} / ${SetupStep.entries.size}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (state.error != null) {
                 Text(
-                    label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (index == active) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    state.setupErrorMessage(),
+                    modifier = Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.medium)
+                        .padding(16.dp),
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
+            }
+            when (state.setupStep) {
+                SetupStep.MODEL -> ModelSetupStep(state, onPrepareModels, onOpenSettings)
+                SetupStep.VOICE -> VoiceSetupStep(state, onPrepareRecommendedPiper, onLoadPiper, onOpenSettings)
+                SetupStep.DEVICE -> DeviceSetupStep(state, onRetryUsbConnection, onFinishSetup)
             }
         }
     }
 }
 
 @Composable
-private fun ModelSetupStep(
-    state: MainUiState,
-    onGemmaModelSelected: (String) -> Unit,
-    onPrepareModels: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        StepHeading(LucideR.drawable.lucide_ic_microchip, "会話モデル", "端末内で応答を生成します")
-        GemmaModelSelector(state.selectedGemmaModel, state.canStartModelMutation, onGemmaModelSelected)
+private fun ModelSetupStep(state: MainUiState, onPrepareModels: () -> Unit, onOpenSettings: () -> Unit) {
+    val model = state.selectedGemmaModel
+    SetupTitle("ｽﾀｯｸﾁｬﾝと話そう", "声を聞いて返事をするためのデータを、スマホに保存します。")
+    if (state.modelSetupRunning) {
+        val speech = state.modelProgress.getValue(ModelComponent.STT)
+        val listening = speech != ComponentProgress()
+        val progress = if (listening) speech else state.modelProgress.getValue(ModelComponent.LLM)
+        SetupProgress(if (listening) "声を聞く準備" else "返事を考える準備", progress.fraction)
+    } else {
+        val freeSpace = if (model == GemmaModelManifest.E4B) "4.3" else "3.5"
         Text(
-            "${state.selectedGemmaModel.name}  ${formatModelSize(state.selectedGemmaModel.expectedBytes)}",
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            if (state.selectedGemmaModel.supportsTools) {
-                "端末ツール対応: 現在日時、バッテリー状態"
-            } else {
-                state.selectedGemmaModel.runtimeLabel
-            },
-            style = MaterialTheme.typography.bodySmall,
+            "初回は約${formatModelSize(model.expectedBytes)}の会話データと音声認識データを取得します。Wi-Fi接続と${freeSpace}GB以上の空き容量をおすすめします。",
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        ModelProgressLine("会話モデル", state.modelProgress.getValue(ModelComponent.LLM))
-        ModelProgressLine("音声認識", state.modelProgress.getValue(ModelComponent.STT))
         Button(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            enabled = state.sdkStatus is SdkBootstrap.Status.Ready && state.canStartModelMutation,
             onClick = onPrepareModels,
+            enabled = state.canStartModelMutation,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         ) {
-            LucideIcon(LucideR.drawable.lucide_ic_download, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (state.modelSetupRunning) "準備しています" else "モデルを準備")
+            Text(if (state.error == null) "会話の準備を始める" else "もう一度試す")
         }
-        GemmaInformationLinks(state.selectedGemmaModel)
+        GemmaInformationLinks(model)
+        TextButton(onClick = onOpenSettings) { Text("設定で別のモデルを選ぶ") }
     }
 }
 
 @Composable
-private fun VoiceSetupStep(state: MainUiState, onPrepareRecommendedPiper: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        StepHeading(LucideR.drawable.lucide_ic_volume_2, "ｽﾀｯｸﾁｬﾝの声", PiperAssetLinks.RECOMMENDED_MODEL_NAME)
-        StatusRow("音声ランタイム", if (state.selectedPiperRuntimeAvailable) "利用可能" else "利用できません")
-        Text("ダウンロード 約72MB・保存領域 約180MB", style = MaterialTheme.typography.bodyMedium)
-        ModelProgressLine("音声", state.piperProgress)
+private fun SetupProgress(label: String, fraction: Float) {
+    if (fraction > 0f && fraction < 1f) {
+        Text("$label　${(fraction * 100).toInt()}%", style = MaterialTheme.typography.titleMedium)
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    } else {
+        Text("${label}をしています", style = MaterialTheme.typography.titleMedium)
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun VoiceSetupStep(
+    state: MainUiState,
+    onPrepareRecommendedPiper: () -> Unit,
+    onLoadPiper: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val saved = state.piperModelPresent && state.piperConfigPresent && state.piperDictionaryPresent
+    val recommended = state.selectedPiperRuntimeAvailable
+    SetupTitle(
+        "ｽﾀｯｸﾁｬﾝの声",
+        when {
+            !recommended -> "設定から使いたい声を選び、準備してください。"
+            saved -> "保存した声を読み込みます。声は後から変更できます。"
+            else -> "まずは「つくよみちゃん」の声で話してみましょう。声は後から変更できます。"
+        },
+    )
+    if (state.piperBusy || state.voicevoxBusy || state.sanoBusy || state.pocketBusy) {
+        SetupProgress("声の準備", state.voiceProgress.fraction)
+    } else if (recommended) {
+        if (!saved) Text("ダウンロード 約72MB ・ 空き容量 約320MB", style = MaterialTheme.typography.bodyMedium)
         Button(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
+            onClick = if (saved) onLoadPiper else onPrepareRecommendedPiper,
             enabled = state.canPreparePiper,
-            onClick = onPrepareRecommendedPiper,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         ) {
-            LucideIcon(LucideR.drawable.lucide_ic_download, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (state.piperBusy) "準備しています" else "推奨音声を準備")
+            Text(if (saved) "保存した声を使う" else "声を準備する")
+        }
+        TextButton(onClick = onOpenSettings) { Text("設定で別の声を選ぶ") }
+    } else {
+        Button(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            Text("声の設定を開く")
         }
     }
 }
@@ -477,188 +486,41 @@ private fun VoiceSetupStep(state: MainUiState, onPrepareRecommendedPiper: () -> 
 private fun DeviceSetupStep(
     state: MainUiState,
     onRetryUsbConnection: () -> Unit,
-    onFinishSetup: () -> Unit,
+    onFinishSetup: (ConversationAudioMode) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        StepHeading(LucideR.drawable.lucide_ic_usb, "CoreS3を接続", "USB音声デバイス")
-        ConnectionStatus(state)
+    SetupTitle(
+        "どちらで話しますか？",
+        when (state.usbStatus) {
+            UsbConnectionStatus.DISCONNECTED -> "スマホだけでも話せます。ｽﾀｯｸﾁｬﾝを使うときはUSBケーブルでつないでください。"
+            UsbConnectionStatus.PERMISSION_PENDING -> "ｽﾀｯｸﾁｬﾝを使うには、USB接続を許可してください。"
+            UsbConnectionStatus.CONNECTING -> "ｽﾀｯｸﾁｬﾝにつないでいます。"
+            UsbConnectionStatus.READY -> "ｽﾀｯｸﾁｬﾝにつながりました。使うマイクは後から切り替えられます。"
+            UsbConnectionStatus.ERROR -> "接続できませんでした。データ転送用のUSBケーブルでつなぎ直してください。"
+        },
+    )
+    if (state.audioTransition) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        Text("マイクを切り替えています")
+        return
+    }
+    val button = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+    val usePhone = { onFinishSetup(ConversationAudioMode.PHONE) }
+    val phoneAvailable = state.canFinishSetup(ConversationAudioMode.PHONE)
+    if (state.usbStatus == UsbConnectionStatus.READY) {
+        Button(
+            onClick = { onFinishSetup(ConversationAudioMode.DOCK) },
+            enabled = state.canFinishSetup(ConversationAudioMode.DOCK),
+            modifier = button,
+        ) { Text("ｽﾀｯｸﾁｬﾝと話す") }
+        OutlinedButton(onClick = usePhone, enabled = phoneAvailable, modifier = button) { Text("スマホだけで話す") }
+    } else {
+        Button(onClick = usePhone, enabled = phoneAvailable, modifier = button) { Text("スマホだけで話す") }
         if (state.usbStatus == UsbConnectionStatus.DISCONNECTED || state.usbStatus == UsbConnectionStatus.ERROR) {
-            OutlinedButton(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                onClick = onRetryUsbConnection,
-            ) {
-                LucideIcon(LucideR.drawable.lucide_ic_refresh_cw, null)
-                Spacer(Modifier.width(8.dp))
-                Text("接続を再試行")
-            }
-        }
-        Button(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            onClick = onFinishSetup,
-        ) {
-            LucideIcon(LucideR.drawable.lucide_ic_message_circle, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (state.usbStatus == UsbConnectionStatus.READY) "会話をはじめる" else "接続せず進む")
+            OutlinedButton(onClick = onRetryUsbConnection, modifier = button) { Text("USB接続をやり直す") }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ConversationScreen(
-    state: MainUiState,
-    onAudioModeSelected: (ConversationAudioMode) -> Unit = {},
-    onOpenSettings: () -> Unit,
-    onAutomaticModeChanged: (Boolean) -> Unit,
-    onStartAutomatic: () -> Unit,
-    onStopConversation: () -> Unit,
-    onStartPushToTalk: () -> Unit,
-    onStopPushToTalk: () -> Unit,
-    onRetryUsbConnection: () -> Unit,
-    snackbarHostState: SnackbarHostState,
-) {
-    val listState = rememberLazyListState()
-    val messageCount = state.messages.size + if (state.assistantDraft.isBlank()) 0 else 1
-    LaunchedEffect(messageCount, state.assistantDraft) {
-        if (messageCount > 0) listState.animateScrollToItem(messageCount - 1)
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("ｽﾀｯｸﾁｬﾝ", maxLines = 1)
-                        if (state.ttsBackend == TtsBackend.VOICEVOX) {
-                            Text(VoicevoxAssets.CREDIT, style = MaterialTheme.typography.labelSmall)
-                        }
-                        Text(
-                            phaseLabel(state.phase, state.automaticMode),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                actions = {
-                    if (state.audioMode == ConversationAudioMode.DOCK) ConnectionDot(state.usbStatus)
-                    IconButton(onClick = onOpenSettings) {
-                        LucideIcon(LucideR.drawable.lucide_ic_settings, "設定")
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            ConversationControlBar(
-                state = state,
-                onAutomaticModeChanged = onAutomaticModeChanged,
-                onStartAutomatic = onStartAutomatic,
-                onStopConversation = onStopConversation,
-                onStartPushToTalk = onStartPushToTalk,
-                onStopPushToTalk = onStopPushToTalk,
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            AudioModeSelector(state, onAudioModeSelected)
-            if (!state.assetsReady) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (state.modelSetupRunning || state.startupStatus == AppStartupStatus.CHECKING) "会話の準備をしています" else "会話を始める準備が必要です", Modifier.weight(1f))
-                    TextButton(onClick = onOpenSettings) { Text("設定で準備") }
-                }
-            }
-            if (state.audioMode == ConversationAudioMode.DOCK && state.usbStatus != UsbConnectionStatus.READY) {
-                UsbBanner(state, onRetryUsbConnection)
-            }
-            if (state.audioMode == ConversationAudioMode.PHONE && state.microphoneDenied) {
-                val context = LocalContext.current
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("マイクの使用を許可してください", Modifier.weight(1f))
-                    TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }) { Text("権限の設定") }
-                }
-            }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = if (messageCount == 0) Arrangement.Center else Arrangement.spacedBy(10.dp),
-            ) {
-                if (messageCount == 0) {
-                    item { EmptyConversation(state) }
-                } else {
-                    itemsIndexed(state.messages) { _, message -> MessageBubble(message) }
-                    if (state.assistantDraft.isNotBlank()) {
-                        item { MessageBubble(ChatMessage(ChatMessage.Role.ASSISTANT, state.assistantDraft), true) }
-                    }
-                    item { Spacer(Modifier.height(8.dp)) }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ConversationControlBar(
-    state: MainUiState,
-    onAutomaticModeChanged: (Boolean) -> Unit,
-    onStartAutomatic: () -> Unit,
-    onStopConversation: () -> Unit,
-    onStartPushToTalk: () -> Unit,
-    onStopPushToTalk: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            listOf(false to "押して話す", true to "自動会話").forEachIndexed { index, (automatic, label) ->
-                SegmentedButton(
-                    selected = state.automaticMode == automatic,
-                    onClick = { onAutomaticModeChanged(automatic) },
-                    enabled = state.phase == ConversationPhase.IDLE && !state.audioTransition,
-                    shape = SegmentedButtonDefaults.itemShape(index, 2),
-                ) { Text(label, maxLines = 1) }
-            }
-        }
-        LinearProgressIndicator(
-            progress = { state.audioLevel },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp),
-        )
-        val action = conversationAction(state)
-        Button(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp),
-            enabled = action.enabled && !state.audioTransition,
-            onClick = when (action.kind) {
-                ConversationActionKind.START_AUTOMATIC -> onStartAutomatic
-                ConversationActionKind.START_RECORDING -> onStartPushToTalk
-                ConversationActionKind.FINISH_RECORDING -> onStopPushToTalk
-                ConversationActionKind.STOP -> onStopConversation
-            },
-        ) {
-            LucideIcon(action.icon, null, Modifier.size(22.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(action.label)
-        }
+    if (!state.microphoneGranted) {
+        Text("スマホのマイクは次の画面で許可できます。", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -666,6 +528,8 @@ private fun ConversationControlBar(
 @Composable
 private fun SettingsScreen(
     state: MainUiState,
+    onPickPttModel: () -> Unit,
+    onSelectPttRecognizer: (Boolean) -> Unit,
     onBack: () -> Unit,
     onImportReferenceEncoder: () -> Unit = {},
     onCreateReferenceVoice: (String) -> Unit = {},
@@ -697,8 +561,9 @@ private fun SettingsScreen(
     onStopVoicePreview: () -> Unit,
     onDiagnoseVoicevox: () -> Unit,
 ) {
-    var showAdvancedVoice by rememberSaveable { mutableStateOf(false) }
+    var showManualVoice by rememberSaveable { mutableStateOf(false) }
     var editingMcpProfile by remember { mutableStateOf<McpProfile?>(null) }
+    var deletingMcpProfile by remember { mutableStateOf<McpProfile?>(null) }
     var showMcpEditor by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
@@ -706,7 +571,7 @@ private fun SettingsScreen(
                 title = { Text("設定") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        LucideIcon(LucideR.drawable.lucide_ic_chevron_left, "会話へ戻る")
+                        LucideIcon(LucideR.drawable.lucide_ic_chevron_left, "戻る")
                     }
                 },
             )
@@ -714,92 +579,168 @@ private fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.startupStatus == AppStartupStatus.FAILED) {
-                item {
-                    Text(if (state.sdkStatus is SdkBootstrap.Status.Ready) "準備を続けられませんでした" else "アプリを閉じて、もう一度開いてください")
-                    if (state.sdkStatus is SdkBootstrap.Status.Ready) OutlinedButton(onClick = onRetryStartup, enabled = state.canStartModelMutation) { Text("準備をやり直す") }
+                item("startup") {
+                    if (state.sdkStatus is SdkBootstrap.Status.Ready) {
+                        OutlinedButton(onClick = onRetryStartup, enabled = state.canStartModelMutation) {
+                            Text("準備をやり直す")
+                        }
+                    } else {
+                        Text("アプリを閉じて、もう一度開いてください")
+                    }
                 }
             }
-            item {
-                SettingsSection("会話モデル") {
+            item("voice") {
+                SettingsSection(
+                    title = "ｽﾀｯｸﾁｬﾝの声",
+                    icon = LucideR.drawable.lucide_ic_volume_2,
+                    summary = if (state.voiceReady) state.ttsBackend.displayName else "声を選んで準備しましょう",
+                    initiallyExpanded = true,
+                ) {
+                    TtsSelector(state, onTtsBackendSelected)
+                    if (state.voiceReady || state.ttsPreviewRunning) {
+                        TtsPreviewControls(state, onPreviewVoice, onStopVoicePreview)
+                    }
+                    when (state.ttsBackend) {
+                        TtsBackend.VOICEVOX -> VoicevoxSetup(state, onPrepareVoicevox)
+                        TtsBackend.POCKET -> jp.stackchan.localvoicepoc.pocket.PocketSetup(
+                            state, onPreparePocket, onPickPocketAsset, onImportReferenceEncoder,
+                            onPreparePocketPresets, onSelectReferenceVoice, onPreviewPocketVoice,
+                            onRemovePocketPreset, onCancelReferenceVoice,
+                        )
+                        TtsBackend.SANO -> jp.stackchan.localvoicepoc.sano.SanoSetup(state, onPrepareSano, onPickSanoAsset)
+                        TtsBackend.PIPER, TtsBackend.PIPER2 -> {
+                            if (state.piperBusy || !state.piperLoaded) {
+                                if (state.selectedPiperRuntimeAvailable) {
+                                    if (state.piperBusy) {
+                                        ModelProgressLine("声を準備中", state.piperProgress)
+                                    } else {
+                                        Button(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            enabled = state.canPreparePiper,
+                                            onClick = onPrepareRecommendedPiper,
+                                        ) { Text("おすすめの声を準備") }
+                                    }
+                                } else {
+                                    Text("この声は利用できません。ほかの声を選んでください。")
+                                }
+                            }
+                            PiperCredit()
+                        }
+                    }
+                }
+            }
+            item("recording") {
+                SettingsRow(
+                    title = "自分の声を録音",
+                    icon = LucideR.drawable.lucide_ic_mic,
+                    summary = "このスマホで録音・試聴・削除できます",
+                    enabled = state.canChangeAudioMode,
+                    onClick = onOpenReferenceRecording,
+                )
+            }
+            item("model") {
+                SettingsSection(
+                    title = "会話の設定",
+                    icon = LucideR.drawable.lucide_ic_message_circle,
+                    summary = if (state.modelsReady) modelPurpose(state.selectedGemmaModel) else "会話に必要なデータを準備",
+                    initiallyExpanded = !state.modelsReady,
+                ) {
                     GemmaModelSelector(state.selectedGemmaModel, state.canStartModelMutation, onGemmaModelSelected)
-                    StatusRow("端末ツール", if (state.selectedGemmaModel.supportsTools) "日時・バッテリー" else "非対応")
-                    ModelProgressLine(state.selectedGemmaModel.name, state.modelProgress.getValue(ModelComponent.LLM))
-                    ModelProgressLine("音声認識", state.modelProgress.getValue(ModelComponent.STT))
+                    if (!state.modelsReady || state.modelSetupRunning) {
+                        ModelProgressLine("会話", state.modelProgress.getValue(ModelComponent.LLM))
+                        ModelProgressLine("聞き取り", state.modelProgress.getValue(ModelComponent.STT))
+                    }
                     Button(
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = state.canStartModelMutation && state.sdkStatus is SdkBootstrap.Status.Ready,
+                        enabled = state.canStartModelMutation,
                         onClick = onPrepareModels,
-                    ) { Text("選択したモデルを準備") }
+                    ) { Text(if (state.modelsReady) "データを再確認" else "会話のデータを準備") }
                     GemmaInformationLinks(state.selectedGemmaModel)
                 }
             }
-            item { HorizontalDivider() }
-            item {
-                SettingsSection("音声") {
-                    OutlinedButton(onClick=onOpenReferenceRecording,enabled=state.canChangeAudioMode,modifier=Modifier.fillMaxWidth()){Text("自分の声を録音")}
-                    TtsSelector(state, onTtsBackendSelected)
-                    TtsPreviewControls(state, onPreviewVoice, onStopVoicePreview, onDiagnoseVoicevox)
-                    if (state.ttsBackend == TtsBackend.VOICEVOX) {
-                        VoicevoxSetup(state, onPrepareVoicevox)
-                    } else if (state.ttsBackend == TtsBackend.POCKET) {
-                        jp.stackchan.localvoicepoc.pocket.PocketSetup(state, onPreparePocket, onPickPocketAsset,
-                            onImportReferenceEncoder, onPreparePocketPresets, onSelectReferenceVoice,
-                            onPreviewPocketVoice, onRemovePocketPreset, onCancelReferenceVoice)
-                    } else if (state.ttsBackend == TtsBackend.SANO) {
-                        jp.stackchan.localvoicepoc.sano.SanoSetup(state, onPrepareSano, onPickSanoAsset)
+            item("ptt") {
+                SettingsSection(
+                    title = "押して話すときの音声認識",
+                    icon = LucideR.drawable.lucide_ic_mic,
+                    summary = if (state.voskEnabled) "録音中から認識（Vosk）" else "録音後に認識（Whisper）",
+                ) {
+                    StatusRow("認識方式", if (state.voskEnabled) "Vosk 日本語（逐次）" else "Whisper（一括）")
+                    if (state.voskInstalled) {
+                        OutlinedButton(
+                            enabled = state.canStartModelMutation,
+                            onClick = { onSelectPttRecognizer(!state.voskEnabled) },
+                        ) { Text(if (state.voskEnabled) "Whisper に戻す" else "Vosk を使う") }
                     } else {
-                    StatusRow("推奨音声", if (state.piperLoaded) "利用中" else "未読込")
-                    ModelProgressLine("Piper Plus", state.piperProgress)
-                    OutlinedButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = state.canPreparePiper,
-                        onClick = onPrepareRecommendedPiper,
-                    ) { Text("推奨音声を再準備") }
-                    TextButton(onClick = { showAdvancedVoice = !showAdvancedVoice }) {
-                        Text(if (showAdvancedVoice) "詳細設定を閉じる" else "詳細設定")
-                    }
-                    if (showAdvancedVoice) {
-                        PiperManualSettings(
-                            state,
-                            onPickPiperModel,
-                            onPickPiperConfig,
-                            onPickDictionary,
-                            onLoadPiper,
-                        )
+                        val links = LocalUriHandler.current
+                        Text("録音中から認識します。公式の日本語モデル（約 50 MB、Apache 2.0）を取り込むと使えます。")
+                        TextButton(onClick = {
+                            links.openUri("https://alphacephei.com/vosk/models/${jp.stackchan.localvoicepoc.speech.PttModel.NAME}.zip")
+                        }) { Text("公式 ZIP をダウンロード") }
+                        OutlinedButton(enabled = state.canStartModelMutation, onClick = onPickPttModel) {
+                            Text("日本語 ZIP を取り込む")
+                        }
                     }
                 }
             }
+            item("usb") {
+                SettingsSection(
+                    title = "ｽﾀｯｸﾁｬﾝの接続",
+                    icon = LucideR.drawable.lucide_ic_usb,
+                    summary = if (state.usbStatus == UsbConnectionStatus.READY) "USBで接続済み" else "USBでつなぐ",
+                ) {
+                    Text("データ通信に対応したUSBケーブルで、スマホとCoreS3をつないでください。")
+                    ConnectionStatus(state)
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = state.usbStatus != UsbConnectionStatus.CONNECTING &&
+                            state.usbStatus != UsbConnectionStatus.PERMISSION_PENDING,
+                        onClick = onRetryUsbConnection,
+                    ) { Text("接続を再試行") }
+                }
             }
-            item { HorizontalDivider() }
-            item {
-                SettingsSection("MCP接続") {
-                    if (state.mcpProfiles.isEmpty()) {
-                        Text("接続プロファイルはありません", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item("advanced") {
+                SettingsSection(
+                    title = "詳細設定",
+                    icon = LucideR.drawable.lucide_ic_settings,
+                    summary = "音声の管理と外部サービスの連携",
+                ) {
+                    if (state.ttsBackend.isPiper) {
+                        if (state.piperLoaded) {
+                            OutlinedButton(onClick = onPrepareRecommendedPiper, enabled = state.canPreparePiper) {
+                                Text("おすすめの声を準備し直す")
+                            }
+                        }
+                        TextButton(onClick = { showManualVoice = !showManualVoice }) {
+                            Text(if (showManualVoice) "ファイルの取り込みを閉じる" else "音声ファイルを取り込む")
+                        }
+                        if (showManualVoice) {
+                            PiperManualSettings(state, onPickPiperModel, onPickPiperConfig, onPickDictionary, onLoadPiper)
+                        }
                     }
+                    VoiceDiagnostics(state, onDiagnoseVoicevox, onStopVoicePreview)
+                    HorizontalDivider()
+                    Text("外部サービス連携（MCP）", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "ツールを使うと、実行に必要な情報が接続先に送信されます。信頼できる接続先だけを追加してください。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     state.mcpProfiles.forEach { profile ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(profile.displayName, fontWeight = FontWeight.SemiBold)
-                                Text(profile.connectorId, style = MaterialTheme.typography.labelSmall)
-                                Text(profile.serverUrl, style = MaterialTheme.typography.bodySmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = {
-                                        editingMcpProfile = profile
-                                        showMcpEditor = true
-                                    }) { Text("編集") }
-                                    TextButton(onClick = { onDeleteMcpProfile(profile.connectorId) }) {
-                                        Text("削除")
-                                    }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(profile.displayName, fontWeight = FontWeight.SemiBold)
+                            Text(profile.connectorId, style = MaterialTheme.typography.labelSmall)
+                            Text(profile.serverUrl, style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    editingMcpProfile = profile
+                                    showMcpEditor = true
+                                }) { Text("編集") }
+                                TextButton(onClick = { deletingMcpProfile = profile }) {
+                                    Text("削除", color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -810,26 +751,29 @@ private fun SettingsScreen(
                             editingMcpProfile = null
                             showMcpEditor = true
                         },
-                    ) { Text("MCPプロファイルを追加") }
+                    ) { Text("MCP接続先を追加") }
                 }
             }
-            item { HorizontalDivider() }
-            item {
-                SettingsSection("CoreS3 USB") {
-                    ConnectionStatus(state)
-                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onRetryUsbConnection) {
-                        LucideIcon(LucideR.drawable.lucide_ic_refresh_cw, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("接続を再試行")
-                    }
-                }
-            }
-            item { Spacer(Modifier.height(28.dp)) }
         }
+    }
+    deletingMcpProfile?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { deletingMcpProfile = null },
+            title = { Text("接続先を削除しますか？") },
+            text = { Text("「${profile.displayName}」の設定と認証情報をこのスマホから削除します。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteMcpProfile(profile.connectorId)
+                    deletingMcpProfile = null
+                }) { Text("削除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deletingMcpProfile = null }) { Text("キャンセル") } },
+        )
     }
     if (showMcpEditor) {
         McpProfileDialog(
             initial = editingMcpProfile,
+            profiles = state.mcpProfiles,
             onDismiss = { showMcpEditor = false },
             onSave = { profile, token ->
                 onSaveMcpProfile(profile, token)
@@ -842,6 +786,7 @@ private fun SettingsScreen(
 @Composable
 private fun McpProfileDialog(
     initial: McpProfile?,
+    profiles: List<McpProfile>,
     onDismiss: () -> Unit,
     onSave: (McpProfile, String?) -> Unit,
 ) {
@@ -851,18 +796,30 @@ private fun McpProfileDialog(
     var bearerToken by remember(initial) { mutableStateOf("") }
     var allowCleartext by remember(initial) { mutableStateOf(initial?.allowCleartext ?: false) }
     var forceApproval by remember(initial) { mutableStateOf(initial?.forceApproval ?: true) }
+    val idError = when {
+        connectorId.isEmpty() -> null
+        !McpProfileValidation.validId(connectorId) -> "半角英数字、_、- を使ってください"
+        initial == null && profiles.any { it.connectorId == connectorId } -> "この接続IDは使用中です"
+        else -> null
+    }
+    val changingServer = initial?.hasBearerToken == true && initial.serverUrl != serverUrl.trim()
+    val urlError = remember(serverUrl, allowCleartext) {
+        if (serverUrl.isBlank()) null else McpProfileValidation.urlError(serverUrl.trim(), allowCleartext)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "MCPプロファイルを追加" else "MCPプロファイルを編集") },
+        title = { Text(if (initial == null) "MCP接続先を追加" else "MCP接続先を編集") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = connectorId,
                     onValueChange = { connectorId = it },
-                    label = { Text("connector_id") },
+                    label = { Text("接続ID（英数字・_・-）") },
+                    isError = idError != null,
                     singleLine = true,
                     enabled = initial == null,
                 )
+                idError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 OutlinedTextField(
                     value = displayName,
                     onValueChange = { displayName = it },
@@ -873,12 +830,18 @@ private fun McpProfileDialog(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
                     label = { Text("Streamable HTTP URL") },
+                    isError = urlError != null,
                     singleLine = true,
                 )
+                urlError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (changingServer) {
+                    Text("接続先を変更すると、以前の認証情報は消えます。必要なら新しいトークンを入力してください。")
+                }
                 OutlinedTextField(
                     value = bearerToken,
+                    visualTransformation = PasswordVisualTransformation(),
                     onValueChange = { bearerToken = it },
-                    label = { Text(if (initial?.hasBearerToken == true) "Bearer token（空欄なら維持）" else "Bearer token") },
+                    label = { Text(if (initial?.hasBearerToken == true && !changingServer) "Bearer token（空欄なら維持）" else "Bearer token") },
                     singleLine = true,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -893,18 +856,19 @@ private fun McpProfileDialog(
         },
         confirmButton = {
             Button(
-                enabled = connectorId.isNotBlank() && displayName.isNotBlank() && serverUrl.isNotBlank(),
+                enabled = connectorId.isNotBlank() && displayName.isNotBlank() && serverUrl.isNotBlank() &&
+                    idError == null && urlError == null,
                 onClick = {
                     onSave(
                         McpProfile(
                             connectorId = connectorId,
                             displayName = displayName,
-                            serverUrl = serverUrl,
+                            serverUrl = serverUrl.trim(),
                             allowCleartext = allowCleartext,
                             forceApproval = forceApproval,
                             hasBearerToken = initial?.hasBearerToken ?: false,
                         ),
-                        bearerToken.takeIf { it.isNotBlank() },
+                        if (changingServer && bearerToken.isBlank()) "" else bearerToken.takeIf { it.isNotBlank() },
                     )
                 },
             ) { Text("保存") }
@@ -957,96 +921,6 @@ private fun PiperManualSettings(
 }
 
 @Composable
-private fun EmptyConversation(state: MainUiState) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        StackChanFace(104.dp)
-        Spacer(Modifier.height(20.dp))
-        Text(
-            phaseLabel(state.phase, state.automaticMode),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            when {
-                !state.assetsReady -> "設定で会話モデルと音声を準備してください"
-                state.audioTransition -> "切り替えています"
-                state.audioMode == ConversationAudioMode.PHONE && !state.microphoneGranted -> "マイクを許可すると、スマホだけで話せます"
-                state.audioMode == ConversationAudioMode.PHONE -> "スマホに話しかけてください"
-                state.usbStatus == UsbConnectionStatus.READY -> "接続端末に話しかけてください"
-                else -> "接続端末をつなぐか、スマホを選んでください"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AudioModeSelector(state: MainUiState, select: (ConversationAudioMode) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        listOf(ConversationAudioMode.PHONE, ConversationAudioMode.DOCK).forEachIndexed { index, mode ->
-            SegmentedButton(selected = state.audioMode == mode, onClick = { select(mode) },
-                enabled = state.canChangeAudioMode,
-                shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(mode.label) }
-        }
-    }
-}
-
-@Composable
-private fun UsbBanner(state: MainUiState, onRetry: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.secondaryContainer)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LucideIcon(LucideR.drawable.lucide_ic_usb, null)
-        Spacer(Modifier.width(8.dp))
-        Text(usbStatusLabel(state), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        if (state.usbStatus == UsbConnectionStatus.DISCONNECTED || state.usbStatus == UsbConnectionStatus.ERROR) {
-            TextButton(onClick = onRetry) { Text("再接続") }
-        }
-    }
-}
-
-@Composable
-private fun MessageBubble(message: ChatMessage, draft: Boolean = false) {
-    val user = message.role == ChatMessage.Role.USER
-    Box(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = if (user) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(0.88f),
-            colors = CardDefaults.cardColors(
-                containerColor = if (user) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant,
-            ),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                    if (user) "あなた" else "ｽﾀｯｸﾁｬﾝ",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(message.text, style = MaterialTheme.typography.bodyLarge)
-                if (draft) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("考えています…", style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ConnectionStatus(state: MainUiState) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1085,69 +959,113 @@ private fun ConnectionDot(status: UsbConnectionStatus) {
 }
 
 @Composable
-private fun StepHeading(icon: Int, title: String, subtitle: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) { LucideIcon(icon, null, Modifier.size(26.dp)) }
-        Spacer(Modifier.width(12.dp))
+private fun SettingsSection(
+    title: String,
+    icon: Int,
+    summary: String,
+    initiallyExpanded: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
         Column {
-            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SettingsRow(title, icon, if (expanded) null else summary, expanded = expanded) {
+                expanded = !expanded
+            }
+            if (expanded) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) { content() }
+            }
         }
     }
 }
 
 @Composable
-private fun InlineError(message: String, onDismiss: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.medium)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun SettingsRow(
+    title: String,
+    icon: Int,
+    summary: String?,
+    enabled: Boolean = true,
+    expanded: Boolean? = null,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().semantics {
+            if (expanded != null) stateDescription = if (expanded) "展開中" else "折りたたみ中"
+        },
     ) {
-        LucideIcon(LucideR.drawable.lucide_ic_triangle_alert, null)
-        Spacer(Modifier.width(8.dp))
-        Text(message, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer)
-        TextButton(onClick = onDismiss) { Text("閉じる") }
+        Row(
+            Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LucideIcon(icon, null, Modifier.size(22.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                summary?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            LucideIcon(
+                LucideR.drawable.lucide_ic_chevron_left,
+                null,
+                Modifier.size(18.dp).rotate(when (expanded) {
+                    true -> 90f
+                    false -> -90f
+                    null -> 180f
+                }),
+            )
+        }
     }
 }
 
-@Composable
-private fun SettingsSection(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        content()
-    }
+private fun modelPurpose(model: GemmaModelSpec): String = when (model) {
+    GemmaModelManifest.E2B -> "速さを優先"
+    GemmaModelManifest.E4B -> "会話の質を優先"
+    else -> "日時やバッテリー残量も確認"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GemmaModelSelector(
     selected: GemmaModelSpec,
     enabled: Boolean,
     onSelected: (String) -> Unit,
 ) {
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        GemmaModelManifest.all.forEachIndexed { index, model ->
-            SegmentedButton(
-                selected = model == selected,
-                onClick = { onSelected(model.id) },
+    Text("変更すると、データのダウンロードが必要になることがあります。", style = MaterialTheme.typography.bodySmall)
+    Column(Modifier.selectableGroup()) {
+        GemmaModelManifest.all.forEach { model ->
+            SettingChoice(
+                title = modelPurpose(model),
+                subtitle = "${model.name} · ${formatModelSize(model.expectedBytes)}",
+                selected = selected == model,
                 enabled = enabled,
-                shape = SegmentedButtonDefaults.itemShape(index, GemmaModelManifest.all.size),
-            ) {
-                val label = when (model) {
-                    GemmaModelManifest.E2B -> "E2B 速度"
-                    GemmaModelManifest.E4B -> "E4B 品質"
-                    else -> "A1 ツール"
-                }
-                Text(label, maxLines = 1)
-            }
+                onClick = { onSelected(model.id) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingChoice(title: String, subtitle: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(selected = selected, enabled = enabled, onClick = null)
+        Column {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1186,40 +1104,43 @@ private fun GemmaInformationLinks(model: GemmaModelSpec) {
 }
 
 @Composable
-private fun PiperTermsDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+private fun PiperCredit() {
+    var showTerms by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { showTerms = true }) {
+        Text("つくよみちゃんの利用条件")
+    }
+    if (showTerms) PiperTermsDialog(onConfirm = null, onDismiss = { showTerms = false })
+}
+
+@Composable
+private fun PiperTermsDialog(onConfirm: (() -> Unit)?, onDismiss: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("推奨音声の利用条件") },
-        text = { Text("つくよみちゃんコーパスの利用条件が適用されます。リンク先を確認してください。") },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("確認して準備") } },
-        dismissButton = {
-            Column(horizontalAlignment = Alignment.End) {
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(jp.stackchan.localvoicepoc.piper.PIPER_MODEL_CREDIT)
                 TextButton(onClick = { uriHandler.openUri(PiperAssetLinks.MODEL_LICENSE_URL) }) {
                     LucideIcon(LucideR.drawable.lucide_ic_external_link, null)
                     Spacer(Modifier.width(6.dp))
                     Text("利用条件を開く")
                 }
-                TextButton(onClick = onDismiss) { Text("キャンセル") }
             }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm ?: onDismiss) {
+                Text(if (onConfirm == null) "閉じる" else "確認して準備")
+            }
+        },
+        dismissButton = {
+            if (onConfirm != null) TextButton(onClick = onDismiss) { Text("キャンセル") }
         },
     )
 }
 
 @Composable
-private fun StackChanFace(size: androidx.compose.ui.unit.Dp) {
-    Image(
-        painter = painterResource(R.drawable.ic_launcher),
-        contentDescription = "ｽﾀｯｸﾁｬﾝ",
-        modifier = Modifier
-            .size(size)
-            .clip(MaterialTheme.shapes.medium),
-        contentScale = ContentScale.Fit,
-    )
-}
-
-@Composable
-private fun LucideIcon(resource: Int, description: String?, modifier: Modifier = Modifier) {
+internal fun LucideIcon(resource: Int, description: String?, modifier: Modifier = Modifier) {
     Icon(
         painter = painterResource(resource),
         contentDescription = description,
@@ -1227,52 +1148,17 @@ private fun LucideIcon(resource: Int, description: String?, modifier: Modifier =
     )
 }
 
-private enum class ConversationActionKind { START_AUTOMATIC, START_RECORDING, FINISH_RECORDING, STOP }
-
-private data class ConversationAction(
-    val kind: ConversationActionKind,
-    val label: String,
-    val icon: Int,
-    val enabled: Boolean,
-)
-
-private fun conversationAction(state: MainUiState): ConversationAction = when {
-    state.automaticMode && state.phase == ConversationPhase.IDLE -> ConversationAction(
-        ConversationActionKind.START_AUTOMATIC,
-        if (state.canRequestMicrophone) "マイクを許可" else "自動会話をはじめる",
-        LucideR.drawable.lucide_ic_radio,
-        state.pipelineReady || state.canRequestMicrophone,
-    )
-    state.automaticMode -> ConversationAction(
-        ConversationActionKind.STOP,
-        "自動会話を停止",
-        LucideR.drawable.lucide_ic_square_stop,
-        true,
-    )
-    state.phase == ConversationPhase.IDLE -> ConversationAction(
-        ConversationActionKind.START_RECORDING,
-        "話しかける",
-        LucideR.drawable.lucide_ic_mic,
-        state.pipelineReady || state.canRequestMicrophone,
-    )
-    state.phase == ConversationPhase.RECORDING -> ConversationAction(
-        ConversationActionKind.FINISH_RECORDING,
-        "応答する",
-        LucideR.drawable.lucide_ic_message_circle,
-        true,
-    )
-    else -> ConversationAction(
-        ConversationActionKind.STOP,
-        "処理を中断",
-        LucideR.drawable.lucide_ic_square_stop,
-        true,
-    )
-}
+private val MainUiState.voiceProgress: ComponentProgress
+    get() = when (ttsBackend) {
+        TtsBackend.VOICEVOX -> voicevoxProgress
+        TtsBackend.SANO -> sanoProgress
+        TtsBackend.POCKET -> pocketProgress
+        else -> piperProgress
+    }
 
 private fun restoreProgress(state: MainUiState): Float {
-    val model = state.modelProgress.values.map { it.fraction }.average().toFloat()
-    val voice = when (state.ttsBackend) { TtsBackend.VOICEVOX -> state.voicevoxProgress; TtsBackend.SANO -> state.sanoProgress; TtsBackend.POCKET -> state.pocketProgress; else -> state.piperProgress }
-    return if (state.modelsReady) (0.8f + voice.fraction * 0.2f) else model * 0.8f
+    val model = state.modelProgress.values.map { it.fraction }.average().takeIf { it.isFinite() }?.toFloat() ?: 0f
+    return if (state.modelsReady) (0.8f + state.voiceProgress.fraction * 0.2f) else model * 0.8f
 }
 
 private fun usbStatusLabel(state: MainUiState): String = when (state.usbStatus) {
@@ -1281,16 +1167,6 @@ private fun usbStatusLabel(state: MainUiState): String = when (state.usbStatus) 
     UsbConnectionStatus.CONNECTING -> "接続端末につないでいます"
     UsbConnectionStatus.READY -> "接続済み"
     UsbConnectionStatus.ERROR -> "USB通信でエラーが発生しました"
-}
-
-private fun phaseLabel(phase: ConversationPhase, automaticMode: Boolean): String = when (phase) {
-    ConversationPhase.IDLE -> "話しかけられます"
-    ConversationPhase.CONNECTING -> "マイクを準備しています"
-    ConversationPhase.LISTENING -> "声を待っています"
-    ConversationPhase.RECORDING -> if (automaticMode) "聞いています" else "録音しています"
-    ConversationPhase.TRANSCRIBING -> "声を認識しています"
-    ConversationPhase.THINKING -> "考えています"
-    ConversationPhase.SPEAKING -> "話しています"
 }
 
 private fun formatModelSize(bytes: Long): String =
@@ -1308,12 +1184,12 @@ private fun SetupPreview() {
                 sdkStatus = SdkBootstrap.Status.Ready,
                 piperAarPresent = true,
             ),
-            onGemmaModelSelected = {},
             onPrepareModels = {},
             onPrepareRecommendedPiper = {},
+            onLoadPiper = {},
             onRetryUsbConnection = {},
             onFinishSetup = {},
-            onDismissError = {},
+            onOpenSettings = {},
         )
     }
 }
@@ -1352,29 +1228,60 @@ private fun ConversationPreview() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val TtsBackend.displayName: String
+    get() = when (this) {
+        TtsBackend.PIPER -> "標準の声"
+        TtsBackend.PIPER2 -> "標準の声（新版）"
+        TtsBackend.VOICEVOX -> "ずんだもん"
+        else -> label
+    }
+
 @Composable
 private fun TtsSelector(state: MainUiState, select: (TtsBackend) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        TtsBackend.entries.chunked(2).forEach { row ->
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                row.forEachIndexed { index, backend ->
-                    SegmentedButton(selected = state.ttsBackend == backend, onClick = { select(backend) },
-                        enabled = state.canStartModelMutation && when (backend) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = { choosing = true },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = state.canStartModelMutation,
+    ) {
+        Text("声を選ぶ　${state.ttsBackend.displayName}")
+    }
+    if (choosing) {
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("声を選ぶ") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                    Text("声を変えると、新しいデータが必要になることがあります。")
+                    TtsBackend.entries.forEach { backend ->
+                        val available = when (backend) {
                             TtsBackend.PIPER -> state.piperAarPresent
                             TtsBackend.PIPER2 -> state.piper2Available
                             TtsBackend.VOICEVOX -> state.voicevoxAvailable
                             TtsBackend.SANO -> state.sanoAvailable
                             TtsBackend.POCKET -> state.pocketAvailable
-                        }, shape = SegmentedButtonDefaults.itemShape(index,row.size)) { Text(backend.label) }
+                        }
+                        val description = when (backend) {
+                            TtsBackend.PIPER -> "おすすめの声"
+                            TtsBackend.PIPER2 -> "同じ声を新しい方式で再生"
+                            TtsBackend.VOICEVOX -> "ずんだもん・ノーマル"
+                            TtsBackend.SANO -> "小さなデータで使える日本語音声"
+                            TtsBackend.POCKET -> "標準の声と自分の録音・非商用評価用"
+                        }
+                        SettingChoice(
+                            title = backend.displayName,
+                            subtitle = if (available) "$description（${backend.label}）" else "この端末では利用できません",
+                            selected = state.ttsBackend == backend,
+                            enabled = state.canStartModelMutation && available,
+                        ) {
+                            choosing = false
+                            select(backend)
+                        }
+                    }
                 }
-            }
-        }
-        if (state.ttsBackend.isPiper) {
-            Text(jp.stackchan.localvoicepoc.piper.PIPER_MODEL_CREDIT)
-            val uriHandler = LocalUriHandler.current
-            TextButton(onClick = { uriHandler.openUri(PiperAssetLinks.MODEL_LICENSE_URL) }) { Text("推奨音声の利用条件") }
-        }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text("閉じる") } },
+        )
     }
 }
 
@@ -1392,37 +1299,46 @@ private fun VoicevoxSetup(state: MainUiState, prepare: () -> Unit) {
 }
 
 @Composable
-private fun TtsPreviewControls(state: MainUiState, preview: () -> Unit, stop: () -> Unit, diagnose: () -> Unit) {
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (state.ttsPreviewRunning) {
-            OutlinedButton(onClick = stop) { Text(if (state.voicevoxDiagnosticRunning) "診断を停止" else "試聴を停止") }
-        } else {
-            OutlinedButton(onClick = preview, enabled = state.voiceReady && state.canStartModelMutation) {
-                Text("スマホで音声を試聴")
-            }
+private fun TtsPreviewControls(state: MainUiState, preview: () -> Unit, stop: () -> Unit) {
+    if (state.ttsPreviewRunning) {
+        OutlinedButton(onClick = stop, modifier = Modifier.fillMaxWidth()) {
+            Text(if (state.voicevoxDiagnosticRunning) "診断を停止" else "試聴を停止")
         }
-        TextButton(onClick = { showDiagnostics = !showDiagnostics }) { Text(if (showDiagnostics) "詳細な音声診断を閉じる" else "詳細な音声診断") }
-        if (showDiagnostics) {
-        if (state.ttsBackend == TtsBackend.VOICEVOX) {
+    } else {
+        Button(onClick = preview, enabled = state.voiceReady && state.canStartModelMutation, modifier = Modifier.fillMaxWidth()) {
+            Text("スマホで音声を試聴")
+        }
+    }
+}
+
+@Composable
+private fun VoiceDiagnostics(state: MainUiState, diagnose: () -> Unit, stop: () -> Unit) {
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+        Text(if (showDiagnostics) "音声診断を閉じる" else "詳細な音声診断")
+    }
+    if (!showDiagnostics) return
+    if (state.ttsBackend == TtsBackend.VOICEVOX) {
+        if (state.voicevoxDiagnosticRunning) {
+            OutlinedButton(onClick = stop) { Text("診断を停止") }
+        } else {
             OutlinedButton(onClick = diagnose, enabled = state.voicevoxLoaded && state.canStartModelMutation) {
                 Text("開始時間を診断（CPU 1/2/4/auto）")
             }
-            Text("各設定で初回とwarm2回を再生します。停止時は処理終了とCPU4復元を待ちます。", style = MaterialTheme.typography.bodySmall)
+            Text("各設定で3回ずつ再生し、終了時にCPU4に戻します。", style = MaterialTheme.typography.bodySmall)
         }
-        if (state.voicevoxDiagnosticReport.isNotBlank()) {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            TextButton(onClick = {
-                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("TTS timing", state.voicevoxDiagnosticReport))
-            }) { Text("診断結果をコピー") }
-            androidx.compose.foundation.text.selection.SelectionContainer {
-                Text(state.voicevoxDiagnosticReport.takeLast(1800), style = MaterialTheme.typography.bodySmall)
-            }
+    }
+    if (state.voicevoxDiagnosticReport.isBlank()) {
+        Text("声を試聴すると、ここに結果が表示されます。")
+    } else {
+        val context = LocalContext.current
+        TextButton(onClick = {
+            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("TTS timing", state.voicevoxDiagnosticReport))
+        }) { Text("診断結果をコピー") }
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(state.voicevoxDiagnosticReport.takeLast(1800), style = MaterialTheme.typography.bodySmall)
         }
-        }
-        Text("選んだ音声で短い挨拶を再生します。",
-            style = MaterialTheme.typography.bodySmall)
     }
 }
 

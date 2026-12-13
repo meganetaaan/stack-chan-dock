@@ -3,7 +3,8 @@
   "protocolVersion": 2,
   "capabilityBits": {
     "event": 1024,
-    "statusExtended": 2048
+    "statusExtended": 2048,
+    "ptt": 4096
   },
   "helloPayloads": [
     {
@@ -21,8 +22,8 @@
     {
       "name": "android-dock-all",
       "maxPayload": 4096,
-      "capabilities": 3967,
-      "payloadHex": "001000007f0f0000"
+      "capabilities": 8063,
+      "payloadHex": "001000007f1f0000"
     }
   ],
   "connectionPolicy": [

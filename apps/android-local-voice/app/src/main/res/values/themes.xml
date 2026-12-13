@@ -1,8 +1,9 @@
 <resources>
     <style name="Theme.StackChanLocalVoice" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/start_surface</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#FAFAFA</item>
-        <item name="android:navigationBarColor">#FAFAFA</item>
+        <item name="android:statusBarColor">@color/start_surface</item>
+        <item name="android:navigationBarColor">@color/start_surface</item>
     </style>
 </resources>
