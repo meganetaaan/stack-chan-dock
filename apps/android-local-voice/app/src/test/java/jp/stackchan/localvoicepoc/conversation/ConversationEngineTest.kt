@@ -2,6 +2,7 @@ package jp.stackchan.localvoicepoc.conversation
 
 import jp.stackchan.localvoicepoc.audio.PcmAudioSink
 import jp.stackchan.localvoicepoc.audio.PcmAudioSource
+import jp.stackchan.localvoicepoc.audio.PcmWav
 import jp.stackchan.localvoicepoc.model.GenerationRequest
 import jp.stackchan.localvoicepoc.model.LanguageModelBackend
 import jp.stackchan.localvoicepoc.model.LanguageModelBackendPreference
@@ -35,6 +36,44 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class ConversationEngineTest {
+    @Test
+    fun directPttSendsOriginalPcmOnlyAfterReleaseAndUsesExistingSpeechOutput() = runBlocking {
+        val source = PushAudioSource()
+        val sink = RecordingSink()
+        val sentRequest = CompletableDeferred<GenerationRequest>()
+        val llm = object : LocalLanguageModel by FakeLanguageModel(emptyFlow()) {
+            override val supportsDirectAudio = true
+            override fun generate(request: GenerationRequest): Flow<String> = flow {
+                sentRequest.complete(request)
+                emit("Positive test reply.")
+            }
+        }
+        val engine = ConversationEngine(
+            audioSource = source,
+            audioSink = sink,
+            synthesizer = OneChunkSynthesizer,
+            speechRecognizer = UnusedRecognizer,
+            languageModel = llm,
+            directAudioPtt = { true },
+        )
+        val pcm = ByteArray(9_000) { (it % 117).toByte() }
+        try {
+            engine.startPushToTalk()
+            source.frames.send(pcm)
+            assertFalse("the whole-turn pilot does not prefill", sentRequest.isCompleted)
+            engine.stopPushToTalkAndProcess()
+            val request = withTimeout(TEST_TIMEOUT_MS) { sentRequest.await() }
+            assertTrue(request.freshConversation)
+            assertTrue(request.history.isEmpty())
+            assertTrue(pcm.contentEquals(PcmWav.decode(requireNotNull(request.audioWav), source.sampleRate, pcm.size / 2)))
+            withTimeout(TEST_TIMEOUT_MS) { sink.pcmWritten.await() }
+        } finally {
+            engine.stop()
+            engine.close()
+            withTimeout(TEST_TIMEOUT_MS) { engine.awaitClosed() }
+        }
+    }
+
     @Test
     fun automaticConversationReportsListeningOnlyAfterTheFirstPcmFrame() = runBlocking {
         val source = PushAudioSource()

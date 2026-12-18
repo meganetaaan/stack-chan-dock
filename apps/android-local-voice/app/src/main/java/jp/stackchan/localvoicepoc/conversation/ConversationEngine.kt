@@ -3,6 +3,7 @@ package jp.stackchan.localvoicepoc.conversation
 import android.util.Log
 import jp.stackchan.localvoicepoc.audio.PcmAudioSink
 import jp.stackchan.localvoicepoc.audio.PcmAudioSource
+import jp.stackchan.localvoicepoc.audio.PcmWav
 import jp.stackchan.localvoicepoc.diagnostics.RecognitionCapture
 import jp.stackchan.localvoicepoc.diagnostics.RecognitionCaptureStore
 import jp.stackchan.localvoicepoc.diagnostics.RecognitionCaptureTrigger
@@ -52,6 +53,8 @@ class ConversationEngine(
     private val pttRecognizer: PttRecognizer? = null,
     private val batchPtt: () -> Boolean = { false },
     private val reportPtt: (String) -> Unit = {},
+    private val directAudioPtt: () -> Boolean = { false },
+    private val evaluatePtt: Boolean = false,
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -142,7 +145,10 @@ class ConversationEngine(
 
     private suspend fun recordPushToTalk(trace: PttTrace) = coroutineScope {
         emitPhase(ConversationPhase.CONNECTING)
-        val input = PttAudio(this, audioSource.sampleRate, trace, pttRecognizer, batchPtt())
+        val directAudio = directAudioPtt()
+        check(!directAudio || languageModel.supportsDirectAudio) { "Direct audio requires a prepared Gemma 4 model" }
+        if (directAudio) trace.mode = "gemma-audio-whole-turn"
+        val input = PttAudio(this, audioSource.sampleRate, trace, if (directAudio) null else pttRecognizer, batchPtt())
         try {
             audioSource.pttChunks { trace.releaseNs != null }.collect { chunk ->
                 val first = trace.lastPcmNs == null
@@ -156,10 +162,18 @@ class ConversationEngine(
                 mutableEvents.emit(ConversationEvent.Failure("録音が短すぎます。"))
                 return@coroutineScope
             }
-            emitPhase(ConversationPhase.TRANSCRIBING)
+            if (!directAudio) emitPhase(ConversationPhase.TRANSCRIBING)
             val (audio, text) = input.finish()
             currentCoroutineContext().ensureActive()
-            processUtterance(audio, RecognitionCaptureTrigger.PUSH_TO_TALK, text)
+            if (directAudio) {
+                emitPhase(ConversationPhase.THINKING)
+                val response = generateAndSpeak(DIRECT_AUDIO_PROMPT, PcmWav.encode(audio, audioSource.sampleRate))
+                check(response.isNotBlank()) { "LLM returned an empty response" }
+                mutableEvents.emit(ConversationEvent.AssistantText(response))
+                trace.outcome = if (trace.queuedNs != null) "ok" else "no_audio"
+            } else {
+                processUtterance(audio, RecognitionCaptureTrigger.PUSH_TO_TALK, text)
+            }
         } finally {
             input.cancel()
         }
@@ -224,7 +238,8 @@ class ConversationEngine(
     ) = coroutineScope {
         val trace = currentCoroutineContext()[PttTrace]
         if (trace == null) emitPhase(ConversationPhase.TRANSCRIBING)
-        val capture = async(Dispatchers.IO) { saveRecognitionCapture(audio, trigger) }
+        val capture = if (recognitionCaptureStore == null) null
+        else async(Dispatchers.IO) { saveRecognitionCapture(audio, trigger) }
         var rawTranscription: String? = null
         val transcription = try {
             rawTranscription = decoded ?: speechRecognizer.transcribe(audio, audioSource.sampleRate).also {
@@ -232,10 +247,10 @@ class ConversationEngine(
             }
             currentCoroutineContext().ensureActive()
             TranscriptionSanitizer.sanitize(rawTranscription).also { sanitized ->
-                launch { recordRecognitionResult(capture.await(), rawTranscription, sanitized) }
+                if (capture != null) launch { recordRecognitionResult(capture.await(), rawTranscription, sanitized) }
             }
         } catch (error: Throwable) {
-            recordRecognitionResult(capture.await(), rawTranscription, null, error)
+            if (capture != null) recordRecognitionResult(capture.await(), rawTranscription, null, error)
             throw error
         } ?: run {
             trace?.outcome = "empty"
@@ -247,14 +262,17 @@ class ConversationEngine(
         val response = generateAndSpeak(transcription).trim()
         if (response.isEmpty()) error("LLM returned an empty response")
 
-        history.addLast(transcription to response)
-        while (history.size > MAX_HISTORY_TURNS) history.removeFirst()
+        if (!(evaluatePtt && trace != null)) {
+            history.addLast(transcription to response)
+            while (history.size > MAX_HISTORY_TURNS) history.removeFirst()
+        }
         mutableEvents.emit(ConversationEvent.AssistantText(response))
         trace?.outcome = if (trace.queuedNs != null) "ok" else "no_audio"
     }
 
-    internal suspend fun generateAndSpeak(userText: String): String = coroutineScope {
+    internal suspend fun generateAndSpeak(userText: String, audioWav: ByteArray? = null): String = coroutineScope {
         val trace = currentCoroutineContext()[PttTrace]
+        val freshConversation = audioWav != null || (evaluatePtt && trace != null)
         val sentenceChannel = Channel<String>(capacity = 2)
         suspend fun speak(sentence: String) {
             if (trace?.sentenceNs == null) trace?.sentenceNs = System.nanoTime()
@@ -302,13 +320,15 @@ class ConversationEngine(
             languageModel.generate(
                 GenerationRequest(
                     systemInstruction = SYSTEM_PROMPT,
-                    history = history.flatMap { (user, assistant) ->
+                    history = if (freshConversation) emptyList() else history.flatMap { (user, assistant) ->
                         listOf(
                             DialogueMessage(DialogueMessage.Role.USER, user),
                             DialogueMessage(DialogueMessage.Role.ASSISTANT, assistant),
                         )
                     },
                     userText = userText,
+                    audioWav = audioWav,
+                    freshConversation = freshConversation,
                 ),
             ).collect { chunk ->
                 val delta = chunk.replace("\u0000", "")
@@ -415,3 +435,6 @@ class ConversationEngine(
                 "内部推論や思考過程は出力しないでください。"
     }
 }
+
+private const val DIRECT_AUDIO_PROMPT =
+    "\u97f3\u58f0\u306e\u767a\u8a00\u3092\u805e\u3044\u3066\u3001\u65e5\u672c\u8a9e\u3067\u77ed\u304f\u7b54\u3048\u3066\u304f\u3060\u3055\u3044\u3002\u6587\u5b57\u8d77\u3053\u3057\u3084\u524d\u7f6e\u304d\u306f\u4e0d\u8981\u3067\u3059\u3002"

@@ -74,6 +74,7 @@ internal class GenerationLifecycle<T> {
 class LiteRtGemmaLanguageModel(
     context: Context,
     private val inferenceDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val enableDirectAudio: Boolean = false,
 ) : LocalLanguageModel {
     private val applicationContext = context.applicationContext
     private val operationMutex = Mutex()
@@ -92,6 +93,8 @@ class LiteRtGemmaLanguageModel(
     @Volatile
     override var backend: LanguageModelBackend? = null
         private set
+
+    override val supportsDirectAudio: Boolean get() = enableDirectAudio && isLoaded
 
     override val isLoaded: Boolean
         get() = !closed.get() && activeEngine?.isInitialized() == true
@@ -174,6 +177,8 @@ class LiteRtGemmaLanguageModel(
                         throw CancellationException("Gemma 4の生成を中断しました")
                     }
 
+                    val audio = request.audioWav
+                    check(audio == null || supportsDirectAudio) { "Direct audio is not enabled" }
                     val conversation = conversationFor(engine, request)
                     generation.attach(conversation)
                     val generated = StringBuilder()
@@ -183,7 +188,9 @@ class LiteRtGemmaLanguageModel(
                             runCatching { conversation.cancelProcess() }
                             throw CancellationException("Gemma 4の生成を中断しました")
                         }
-                        streamMessages(conversation, request.userText).collect { message ->
+                        val contents = if (audio == null) Contents.of(request.userText)
+                        else Contents.of(Content.AudioBytes(audio), Content.Text(request.userText))
+                        streamMessages(conversation, contents).collect { message ->
                             val delta = message.contents.contents
                                 .filterIsInstance<Content.Text>()
                                 .joinToString(separator = "") { it.text }
@@ -201,10 +208,8 @@ class LiteRtGemmaLanguageModel(
                             DialogueMessage(DialogueMessage.Role.ASSISTANT, generated.toString())
                         succeeded = true
                     } finally {
-                        if (!succeeded) {
-                            runCatching { conversation.cancelProcess() }
-                            closeConversation()
-                        }
+                        if (!succeeded) runCatching { conversation.cancelProcess() }
+                        if (!succeeded || request.freshConversation || audio != null) closeConversation()
                     }
                 } finally {
                     lifecycleFinished = true
@@ -256,7 +261,7 @@ class LiteRtGemmaLanguageModel(
                 modelPath = modelFile.absolutePath,
                 backend = runtimeBackend,
                 visionBackend = null,
-                audioBackend = null,
+                audioBackend = if (enableDirectAudio) Backend.CPU() else null,
                 maxNumTokens = maxContextTokens,
                 cacheDir = cacheDirectory.absolutePath,
             ),
@@ -276,7 +281,7 @@ class LiteRtGemmaLanguageModel(
      */
     private fun streamMessages(
         conversation: Conversation,
-        userText: String,
+        contents: Contents,
     ): Flow<Message> = losslessCallbackFlow(
         start = { onValue, onDone, onError ->
             val callback = object : MessageCallback {
@@ -292,7 +297,7 @@ class LiteRtGemmaLanguageModel(
                     onError(throwable)
                 }
             }
-            conversation.sendMessageAsync(userText, callback, TEMPLATE_CONTEXT)
+            conversation.sendMessageAsync(contents, callback, TEMPLATE_CONTEXT)
         },
         cancel = {
             runCatching { conversation.cancelProcess() }
@@ -303,7 +308,7 @@ class LiteRtGemmaLanguageModel(
     private fun conversationFor(engine: Engine, request: GenerationRequest): Conversation {
         val reusable = retainedConversation
         if (
-            reusable != null &&
+            !request.freshConversation && request.audioWav == null && reusable != null &&
             sessionHistory == request.history &&
             sessionSystemInstruction == request.systemInstruction &&
             sessionSampling == request.sampling

@@ -94,7 +94,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private lateinit var realtimeSession: RealtimeSessionController
     private val speechRecognizer = SherpaWhisperRecognizer()
     private val vosk = VoskPttRecognizer(application.filesDir).apply { enabled = appPreferences.voskPtt }
-    private val languageModel = SelectableLanguageModel(application, toolRegistry) {
+    private val directAudioEvaluation = BuildConfig.VOICE_DIAGNOSTICS &&
+        File(application.filesDir, "ptt-gemma-audio-enabled").isFile
+    private val languageModel = SelectableLanguageModel(application, toolRegistry, directAudioEvaluation) {
         if (::realtimeSession.isInitialized) realtimeSession.instructions else ""
     }
     private val modelManager = ModelSetupManager(application, speechRecognizer, languageModel)
@@ -144,10 +146,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         synthesizer = synthesizer,
         speechRecognizer = speechRecognizer,
         languageModel = languageModel,
-        recognitionCaptureStore = recognitionCaptureStore.takeIf { BuildConfig.VOICE_DIAGNOSTICS },
+        recognitionCaptureStore = recognitionCaptureStore.takeIf { BuildConfig.VOICE_DIAGNOSTICS && !directAudioEvaluation },
         pttRecognizer = vosk,
         batchPtt = { File(application.filesDir, "ptt-batch").isFile },
         reportPtt = { android.util.Log.i("DockPTT", it) },
+        directAudioPtt = { directAudioEvaluation && File(application.filesDir, "ptt-gemma-audio").isFile },
+        evaluatePtt = directAudioEvaluation,
     )
 
     private val mutableState = MutableStateFlow(
