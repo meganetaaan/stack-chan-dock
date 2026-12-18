@@ -94,6 +94,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private lateinit var realtimeSession: RealtimeSessionController
     private val speechRecognizer = SherpaWhisperRecognizer()
     private val vosk = VoskPttRecognizer(application.filesDir).apply { enabled = appPreferences.voskPtt }
+    private val causalGemmaClient = lazy {
+        jp.stackchan.localvoicepoc.conversation.CausalGemmaClient(
+            File(application.noBackupFilesDir, "causal-gemma-loopback-key"),
+        )
+    }
     private val directAudioEvaluation = BuildConfig.VOICE_DIAGNOSTICS &&
         File(application.filesDir, "ptt-gemma-audio-enabled").isFile
     private val languageModel = SelectableLanguageModel(application, toolRegistry, directAudioEvaluation) {
@@ -152,6 +157,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reportPtt = { android.util.Log.i("DockPTT", it) },
         directAudioPtt = { directAudioEvaluation && File(application.filesDir, "ptt-gemma-audio").isFile },
         evaluatePtt = directAudioEvaluation,
+        causalAudioPtt = { if (appPreferences.causalGemmaPtt) causalGemmaClient.value else null },
     )
 
     private val mutableState = MutableStateFlow(
@@ -159,6 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioMode = appPreferences.audioMode(),
             voskInstalled = vosk.installed,
             voskEnabled = vosk.installed && vosk.enabled,
+            causalGemmaPtt = appPreferences.causalGemmaPtt,
             selectedGemmaModel = gemmaPreferences.selected(),
             irodoriLocalAvailable = synthesizer.irodoriLocalAvailable,
             irodoriUrl = ttsPreferences.getString("irodoriUrl", "").orEmpty(),
@@ -256,11 +263,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectCausalGemmaPtt(enabled: Boolean) {
+        if (!mutableState.value.canStartModelMutation || engine.hasSession) return
+        appPreferences.causalGemmaPtt = enabled
+        mutableState.update { it.copy(causalGemmaPtt = enabled, error = null) }
+    }
+
     fun selectPttRecognizer(enabled: Boolean) {
         if (!mutableState.value.canStartModelMutation || !vosk.installed) return
         vosk.enabled = enabled
         appPreferences.voskPtt = enabled
-        mutableState.update { it.copy(voskEnabled = enabled) }
+        appPreferences.causalGemmaPtt = false
+        mutableState.update { it.copy(voskEnabled = enabled, causalGemmaPtt = false) }
     }
 
     fun importPttModel(uri: Uri) {
@@ -1066,7 +1080,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun stopPushToTalkAndProcess() {
         val releasedNs = System.nanoTime()
         val current = mutableState.value
-        if (current.physicalPtt || current.audioTransition || current.phase != ConversationPhase.RECORDING) return
+        if (current.physicalPtt || current.audioTransition ||
+            (current.phase != ConversationPhase.CONNECTING && current.phase != ConversationPhase.RECORDING)
+        ) return
         finishPushToTalk(releasedNs)
     }
 
@@ -1557,6 +1573,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }?.complete(false)
         realtimeSession.close()
         engine.close()
+        if (causalGemmaClient.isInitialized()) causalGemmaClient.value.close()
         serialAudioSource.close()
         serialAudioSink.close()
         usbConnection.close()

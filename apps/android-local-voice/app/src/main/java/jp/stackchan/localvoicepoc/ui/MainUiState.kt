@@ -97,6 +97,7 @@ data class MainUiState(
     val physicalPtt: Boolean = false,
     val voskInstalled: Boolean = false,
     val voskEnabled: Boolean = false,
+    val causalGemmaPtt: Boolean = false,
     val usbStatus: UsbConnectionStatus = UsbConnectionStatus.DISCONNECTED,
     val usbError: String? = null,
     val mcpProfiles: List<McpProfile> = emptyList(),

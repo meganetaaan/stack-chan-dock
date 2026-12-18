@@ -91,6 +91,7 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
         onPrepareModels = viewModel::prepareModels,
         onPickPttModel = { pttPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
         onSelectPttRecognizer = viewModel::selectPttRecognizer,
+        onSelectCausalGemmaPtt = viewModel::selectCausalGemmaPtt,
         onPickPiperModel = { modelPicker.launch(arrayOf("application/octet-stream", "*/*")) },
         onPickPiperConfig = { configPicker.launch(arrayOf("application/json", "text/json", "*/*")) },
         onPickDictionary = { dictionaryPicker.launch(null) },

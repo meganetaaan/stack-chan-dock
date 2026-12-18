@@ -144,6 +144,7 @@ dependencies {
     implementation(libs.compose.icons.lucide)
     implementation(libs.mcp.kotlin.client)
     implementation(libs.ktor.client.cio)
+    implementation(libs.ktor.client.websockets)
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)

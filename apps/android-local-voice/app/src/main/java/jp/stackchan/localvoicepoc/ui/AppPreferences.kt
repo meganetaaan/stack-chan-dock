@@ -9,6 +9,10 @@ class AppPreferences(context: Context) {
         Context.MODE_PRIVATE,
     )
 
+    var causalGemmaPtt: Boolean
+        get() = preferences.getBoolean("causal_gemma_ptt", false)
+        set(value) = preferences.edit { putBoolean("causal_gemma_ptt", value) }
+
     var voskPtt: Boolean
         get() = preferences.getBoolean("vosk_ptt", true)
         set(value) = preferences.edit { putBoolean("vosk_ptt", value) }

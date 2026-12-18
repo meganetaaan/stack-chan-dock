@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
@@ -55,6 +57,7 @@ class ConversationEngine(
     private val reportPtt: (String) -> Unit = {},
     private val directAudioPtt: () -> Boolean = { false },
     private val evaluatePtt: Boolean = false,
+    private val causalAudioPtt: () -> CausalAudioPtt? = { null },
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -114,13 +117,14 @@ class ConversationEngine(
         check(!closeRequested.get()) { "ConversationEngineは終了済みです" }
         check(sessionJob == null) { "A conversation session is already running" }
         check(synthesizer.isLoaded) { "音声の準備ができていません" }
-        check(languageModel.isLoaded) { "会話モデルの準備ができていません" }
+        val causal = causalAudioPtt()
+        if (causal == null) check(languageModel.isLoaded) { "会話モデルの準備ができていません" }
 
         val trace = PttTrace(remoteStartNs)
         ptt = trace
         val job = scope.launch(trace, start = CoroutineStart.LAZY) {
             try {
-                recordPushToTalk(trace)
+                if (causal == null) recordPushToTalk(trace) else recordCausalPushToTalk(trace, causal)
             } catch (cancelled: CancellationException) {
                 trace.outcome = "cancelled"
                 throw cancelled
@@ -176,6 +180,57 @@ class ConversationEngine(
             }
         } finally {
             input.cancel()
+        }
+    }
+
+    private suspend fun recordCausalPushToTalk(trace: PttTrace, causal: CausalAudioPtt) = coroutineScope {
+        val source = audioSource
+        check(source.sampleRate == 16_000 && source.channelCount == 1 && source.bytesPerSample == 2) {
+            "Gemmaには16 kHzのモノラル音声が必要です。"
+        }
+        trace.mode = "gemma-audio-incremental"
+        val frames = Channel<ByteArray>(capacity = 150)
+        var bytes = 0
+        val reply = async {
+            generateAndSpeak(
+                DIRECT_AUDIO_PROMPT,
+                generated = causal.reply(frames.receiveAsFlow(), SYSTEM_PROMPT) { count ->
+                    val now = System.nanoTime()
+                    if (trace.firstAcceptNs == null) trace.firstAcceptNs = now
+                    if (trace.releaseNs == null) trace.pcmBytesBeforeRelease += count
+                },
+            )
+        }
+        try {
+            source.pttChunks { trace.releaseNs != null }.collect { chunk ->
+                if (chunk.isEmpty()) return@collect
+                check(chunk.size % 2 == 0 && bytes + chunk.size <= 960_000) {
+                    "録音は30秒以内にしてください。"
+                }
+                val first = bytes == 0
+                bytes += chunk.size
+                trace.lastPcmNs = System.nanoTime()
+                check(frames.trySend(chunk.copyOf()).isSuccess) {
+                    "Gemmaが録音の速度に追いつけませんでした。"
+                }
+                if (first && trace.releaseNs == null) emitPhase(ConversationPhase.RECORDING)
+                mutableEvents.tryEmit(ConversationEvent.AudioLevel(Pcm.rms16Le(chunk)))
+            }
+            if (trace.releaseNs == null) return@coroutineScope
+            if (bytes < 8_000) {
+                trace.outcome = "short"
+                mutableEvents.emit(ConversationEvent.Failure("録音が短すぎます。"))
+                return@coroutineScope
+            }
+            emitPhase(ConversationPhase.THINKING)
+            frames.close()
+            val response = reply.await()
+            check(response.isNotBlank()) { "Gemmaの返答が空でした。" }
+            mutableEvents.emit(ConversationEvent.AssistantText(response))
+            trace.outcome = if (trace.queuedNs != null) "ok" else "no_audio"
+        } finally {
+            reply.cancel()
+            frames.cancel()
         }
     }
 
@@ -270,7 +325,11 @@ class ConversationEngine(
         trace?.outcome = if (trace.queuedNs != null) "ok" else "no_audio"
     }
 
-    internal suspend fun generateAndSpeak(userText: String, audioWav: ByteArray? = null): String = coroutineScope {
+    internal suspend fun generateAndSpeak(
+        userText: String,
+        audioWav: ByteArray? = null,
+        generated: Flow<String>? = null,
+    ): String = coroutineScope {
         val trace = currentCoroutineContext()[PttTrace]
         val freshConversation = audioWav != null || (evaluatePtt && trace != null)
         val sentenceChannel = Channel<String>(capacity = 2)
@@ -317,7 +376,7 @@ class ConversationEngine(
 
         val response = StringBuilder()
         try {
-            languageModel.generate(
+            val tokens = generated ?: languageModel.generate(
                 GenerationRequest(
                     systemInstruction = SYSTEM_PROMPT,
                     history = if (freshConversation) emptyList() else history.flatMap { (user, assistant) ->
@@ -330,7 +389,8 @@ class ConversationEngine(
                     audioWav = audioWav,
                     freshConversation = freshConversation,
                 ),
-            ).collect { chunk ->
+            )
+            tokens.collect { chunk ->
                 val delta = chunk.replace("\u0000", "")
                 if (delta.isNotEmpty()) {
                     if (trace?.textNs == null && delta.isNotBlank()) trace?.textNs = System.nanoTime()
