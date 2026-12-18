@@ -154,6 +154,7 @@ fun StackChanScreen(
     onPickPttModel: () -> Unit = {},
     onSelectPttRecognizer: (Boolean) -> Unit = {},
     onSelectCausalGemmaPtt: (Boolean) -> Unit = {},
+    onPrepareCausalGemma: () -> Unit = {},
 ) {
     var page by rememberSaveable { mutableStateOf(AppPage.CONVERSATION) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -203,6 +204,7 @@ fun StackChanScreen(
             onPickPttModel = onPickPttModel,
             onSelectPttRecognizer = onSelectPttRecognizer,
             onSelectCausalGemmaPtt = onSelectCausalGemmaPtt,
+            onPrepareCausalGemma = onPrepareCausalGemma,
             onPickPiperModel = onPickPiperModel,
             onPickPiperConfig = onPickPiperConfig,
             onPickDictionary = onPickDictionary,
@@ -537,6 +539,7 @@ private fun SettingsScreen(
     onPickPttModel: () -> Unit,
     onSelectPttRecognizer: (Boolean) -> Unit,
     onSelectCausalGemmaPtt: (Boolean) -> Unit,
+    onPrepareCausalGemma: () -> Unit,
     onBack: () -> Unit,
     onImportReferenceEncoder: () -> Unit = {},
     onCreateReferenceVoice: (String) -> Unit = {},
@@ -686,13 +689,24 @@ private fun SettingsScreen(
                     summary = if (state.causalGemmaPtt) "録音中から端末内のGemmaに入力" else if (state.voskEnabled) "録音中から認識（Vosk）" else "録音後に認識（Whisper）",
                 ) {
                     StatusRow("認識方式", if (state.causalGemmaPtt) "Gemma 4 E2B（逐次・実験）" else if (state.voskEnabled) "Vosk 日本語（逐次）" else "Whisper（一括）")
-                    OutlinedButton(
-                        enabled = state.canStartModelMutation,
-                        onClick = { onSelectCausalGemmaPtt(!state.causalGemmaPtt) },
-                    ) {
-                        Text(if (state.causalGemmaPtt) "Gemmaの使用をやめる" else "Gemmaの逐次入力を使う")
+                    if (state.causalGemmaAvailable) {
+                        OutlinedButton(
+                            enabled = state.canStartModelMutation,
+                            onClick = { onSelectCausalGemmaPtt(!state.causalGemmaPtt) },
+                        ) {
+                            Text(if (state.causalGemmaPtt) "Gemmaの使用をやめる" else "Gemmaの逐次入力を使う")
+                        }
                     }
-                    if (state.causalGemmaPtt) Text("端末内のGemmaランタイムが必要です。押して話すときだけ有効です。この方式ではMCPツールと会話履歴を使いません。")
+                    if (state.causalGemmaPtt) {
+                        Text(state.causalGemmaStatus.ifBlank { "Gemmaの状態を確認中" })
+                        Text("押して話すときだけ有効です。この方式ではMCPツールと会話履歴を使いません。")
+                        if (!state.causalGemmaReady && !state.causalGemmaBusy) {
+                            Text("初回のみ、モデルの取得に約3.4 GBの通信が必要です。")
+                            OutlinedButton(enabled = state.canStartModelMutation, onClick = onPrepareCausalGemma) {
+                                Text("モデルを準備してGemmaを起動")
+                            }
+                        }
+                    }
                     if (state.voskInstalled) {
                         OutlinedButton(
                             enabled = state.canStartModelMutation,

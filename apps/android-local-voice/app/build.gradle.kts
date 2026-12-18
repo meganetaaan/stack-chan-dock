@@ -11,6 +11,13 @@ val piperAar = file("libs/piper-plus-release.aar")
 val sanoEvaluation = providers.gradleProperty("sanoEvaluation").orNull == "true"
 val voicevoxEvaluation = providers.gradleProperty("voicevoxEvaluation").orNull == "true"
 val uiSnapshots = providers.gradleProperty("uiSnapshots").isPresent
+val causalGemmaRuntime = providers.gradleProperty("causalGemmaRuntimeDir").orNull?.let(::file)
+causalGemmaRuntime?.let { dir ->
+    require(dir.resolve("release.json").isFile && dir.resolve("assets/NOTICE-llama-cpp.txt").isFile &&
+        dir.resolve("jniLibs/arm64-v8a/libdock_gemma_supervisor.so").isFile) {
+        "Run scripts/stage-gemma-runtime.mjs before building the packaged Gemma pilot"
+    }
+}
 
 android {
     namespace = "jp.stackchan.localvoicepoc"
@@ -42,6 +49,12 @@ android {
     }
 
     sourceSets {
+        causalGemmaRuntime?.let { dir ->
+            getByName("debug") {
+                jniLibs.directories.add(dir.resolve("jniLibs").path)
+                assets.directories.add(dir.resolve("assets").path)
+            }
+        }
         getByName("test") {
             resources.directories.add(rootProject.file("../../contracts/usb-cdc-v2").path)
             if (uiSnapshots) kotlin.directories.add("src/uiSnapshots/kotlin")
@@ -53,6 +66,7 @@ android {
     val voiceDiagnostics = providers.gradleProperty("voiceDiagnostics").orNull == "true"
     buildTypes {
         debug {
+            buildConfigField("boolean", "CAUSAL_GEMMA_PACKAGED", (causalGemmaRuntime != null).toString())
             buildConfigField("boolean", "VOICE_DIAGNOSTICS", voiceDiagnostics.toString())
             if (sanoEvaluation) {
                 applicationIdSuffix = ".sanoeval"
@@ -69,6 +83,7 @@ android {
             }
         }
         release {
+            buildConfigField("boolean", "CAUSAL_GEMMA_PACKAGED", "false")
             buildConfigField("boolean", "VOICE_DIAGNOSTICS", "false")
             isMinifyEnabled = false
             proguardFiles(
@@ -92,6 +107,10 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            if (causalGemmaRuntime != null) {
+                // Preserve the verified Android executables and their interpreter segments.
+                keepDebugSymbols += setOf("**/libdock_llama_server_exec.so", "**/libdock_gemma_supervisor.so")
+            }
             // App-local canonical runtime is verified against all native imports and APK hash.
             pickFirsts += "lib/arm64-v8a/libc++_shared.so"
         }

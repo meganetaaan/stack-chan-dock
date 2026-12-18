@@ -151,6 +151,7 @@ class GemmaModelStore(
                             currentCoroutineContext().ensureActive()
                             val count = input.read(buffer)
                             if (count < 0) break
+                            check(count.toLong() <= modelSpec.expectedBytes - total) { "Model exceeds pinned size" }
                             output.write(buffer, 0, count)
                             total += count
                             val now = System.nanoTime()
@@ -190,6 +191,7 @@ class GemmaModelStore(
     private fun openConnection(offset: Long): HttpURLConnection {
         var url = URL(modelSpec.downloadUrl)
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
+            check(url.protocol == "https" && url.userInfo == null) { "Invalid model download URL" }
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS

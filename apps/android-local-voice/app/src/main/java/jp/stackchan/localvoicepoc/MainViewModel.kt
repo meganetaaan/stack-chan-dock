@@ -59,7 +59,12 @@ import jp.stackchan.localvoicepoc.ui.MainUiState
 import jp.stackchan.localvoicepoc.ui.UsbConnectionStatus
 import jp.stackchan.localvoicepoc.ui.StartupAssetDecision
 import jp.stackchan.localvoicepoc.ui.decideStartupAssets
+import jp.stackchan.localvoicepoc.conversation.CausalGemmaClient
+import jp.stackchan.localvoicepoc.conversation.CausalGemmaModels
+import jp.stackchan.localvoicepoc.conversation.PackagedGemmaRunner
+import jp.stackchan.localvoicepoc.model.GemmaModelStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,10 +99,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private lateinit var realtimeSession: RealtimeSessionController
     private val speechRecognizer = SherpaWhisperRecognizer()
     private val vosk = VoskPttRecognizer(application.filesDir).apply { enabled = appPreferences.voskPtt }
+    private val causalGemmaRunner = PackagedGemmaRunner(application)
+    private val causalGemmaAvailable = BuildConfig.CAUSAL_GEMMA_PACKAGED && causalGemmaRunner.supported()
+    private val causalGemmaModels = CausalGemmaModels(application)
+    @Volatile private var causalGemmaReady: PackagedGemmaRunner.Ready? = null
+    private var causalGemmaJob: Job? = null
     private val causalGemmaClient = lazy {
-        jp.stackchan.localvoicepoc.conversation.CausalGemmaClient(
-            File(application.noBackupFilesDir, "causal-gemma-loopback-key"),
-        )
+        CausalGemmaClient {
+            val ready = checkNotNull(causalGemmaReady)
+            CausalGemmaClient.Endpoint(ready.port, ready.key())
+        }
     }
     private val directAudioEvaluation = BuildConfig.VOICE_DIAGNOSTICS &&
         File(application.filesDir, "ptt-gemma-audio-enabled").isFile
@@ -157,7 +168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reportPtt = { android.util.Log.i("DockPTT", it) },
         directAudioPtt = { directAudioEvaluation && File(application.filesDir, "ptt-gemma-audio").isFile },
         evaluatePtt = directAudioEvaluation,
-        causalAudioPtt = { if (appPreferences.causalGemmaPtt) causalGemmaClient.value else null },
+        causalAudioPtt = { if (causalGemmaAvailable && appPreferences.causalGemmaPtt) causalGemmaClient.value else null },
     )
 
     private val mutableState = MutableStateFlow(
@@ -165,7 +176,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioMode = appPreferences.audioMode(),
             voskInstalled = vosk.installed,
             voskEnabled = vosk.installed && vosk.enabled,
-            causalGemmaPtt = appPreferences.causalGemmaPtt,
+            causalGemmaPtt = causalGemmaAvailable && appPreferences.causalGemmaPtt,
+            causalGemmaAvailable = causalGemmaAvailable,
             selectedGemmaModel = gemmaPreferences.selected(),
             irodoriLocalAvailable = synthesizer.irodoriLocalAvailable,
             irodoriUrl = ttsPreferences.getString("irodoriUrl", "").orEmpty(),
@@ -264,9 +276,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectCausalGemmaPtt(enabled: Boolean) {
-        if (!mutableState.value.canStartModelMutation || engine.hasSession) return
+        if (!causalGemmaAvailable || !mutableState.value.canStartModelMutation || engine.hasSession) return
         appPreferences.causalGemmaPtt = enabled
         mutableState.update { it.copy(causalGemmaPtt = enabled, error = null) }
+        if (enabled) startCausalGemma(download = false) else stopCausalGemma()
+    }
+
+    fun prepareCausalGemma() {
+        if (!mutableState.value.canStartModelMutation || engine.hasSession) return
+        startCausalGemma(download = true)
+    }
+
+    private fun startCausalGemma(download: Boolean) {
+        if (!foreground || !causalGemmaAvailable || !appPreferences.causalGemmaPtt ||
+            causalGemmaReady != null || causalGemmaJob?.isActive == true) return
+        val previous = causalGemmaJob
+        causalGemmaJob = viewModelScope.launch {
+            previous?.join()
+            try {
+                val installed = withContext(Dispatchers.IO) { causalGemmaModels.isPrepared() }
+                if (!installed && !download) {
+                    mutableState.update { it.copy(causalGemmaStatus = "初回セットアップが必要です") }
+                    return@launch
+                }
+                mutableState.update { it.copy(causalGemmaBusy = true, causalGemmaStatus = "起動準備中") }
+                val files = causalGemmaModels.prepare { label, progress ->
+                    val action = when (progress.stage) {
+                        GemmaModelStore.Stage.CHECKING -> "確認中"
+                        GemmaModelStore.Stage.DOWNLOADING -> "取得中"
+                        GemmaModelStore.Stage.VERIFYING -> "検証中"
+                    }
+                    mutableState.update { it.copy(causalGemmaStatus = "$label $action ${(progress.fraction * 100).toInt()}%") }
+                }
+                mutableState.update { it.copy(causalGemmaStatus = "Gemmaを起動中") }
+                val ready = causalGemmaRunner.start(files)
+                causalGemmaReady = ready
+                mutableState.update { it.copy(causalGemmaStatus = "準備完了", causalGemmaReady = true, causalGemmaBusy = false) }
+                while (ready.isActive()) delay(500)
+                mutableState.update { it.copy(causalGemmaStatus = "Gemmaが停止しました。再試行するかVoskに切り替えてください") }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: PackagedGemmaRunner.Failure) {
+                mutableState.update { it.copy(causalGemmaStatus = "Gemmaを起動できませんでした（${failure.code}）。再試行するかVoskに切り替えてください") }
+            } catch (_: Exception) {
+                mutableState.update { it.copy(causalGemmaStatus = "モデルを準備できませんでした。通信と空き容量を確認して再試行してください") }
+            } finally {
+                causalGemmaReady = null
+                causalGemmaRunner.requestStop()
+                mutableState.update { it.copy(causalGemmaReady = false, causalGemmaBusy = false) }
+            }
+        }
+    }
+
+    private fun stopCausalGemma() {
+        causalGemmaJob?.cancel()
+        causalGemmaReady = null
+        causalGemmaRunner.requestStop()
+        mutableState.update { it.copy(causalGemmaReady = false, causalGemmaBusy = false, causalGemmaStatus = "") }
     }
 
     fun selectPttRecognizer(enabled: Boolean) {
@@ -274,6 +340,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         vosk.enabled = enabled
         appPreferences.voskPtt = enabled
         appPreferences.causalGemmaPtt = false
+        stopCausalGemma()
         mutableState.update { it.copy(voskEnabled = enabled, causalGemmaPtt = false) }
     }
 
@@ -997,6 +1064,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onForeground(microphoneGranted: Boolean) {
         foreground = true
+        startCausalGemma(download = false)
         updateMicrophonePermission(microphoneGranted)
         pendingEncoderImport?.let { uri -> pendingEncoderImport = null; importReferenceEncoder(uri) }
     }
@@ -1013,6 +1081,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         stopVoicePreview()
         phoneSource.stop(); phoneSink.stop(); releaseAudioFocus()
         stopConversation()
+        stopCausalGemma()
     }
 
     private fun canStartConversation(): Boolean {
@@ -1062,6 +1131,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun beginPushToTalk(remoteStartNs: Long?): Boolean {
+        val current = mutableState.value
+        if (current.causalGemmaPtt && causalGemmaReady?.isActive() != true) {
+            mutableState.update { it.copy(error = "Gemmaの準備ができていません。設定で状態を確認してください。") }
+            return false
+        }
         if (!canStartConversation()) return false
         return runCatching {
             mutableState.update {
@@ -1573,6 +1647,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }?.complete(false)
         realtimeSession.close()
         engine.close()
+        stopCausalGemma()
         if (causalGemmaClient.isInitialized()) causalGemmaClient.value.close()
         serialAudioSource.close()
         serialAudioSink.close()
