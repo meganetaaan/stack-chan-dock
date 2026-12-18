@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.stackchan.localvoicepoc.audio.AndroidPcmAudioSink
+import jp.stackchan.localvoicepoc.audio.PcmAudioSink
 import jp.stackchan.localvoicepoc.audio.PcmAudioSource
 import jp.stackchan.localvoicepoc.audio.PcmWav
 import jp.stackchan.localvoicepoc.model.LanguageModelCatalog
@@ -26,7 +27,7 @@ import java.io.File
 
 class CausalAudioDevicePilotTest {
     @Test
-    fun replayFixtureThroughCausalOrVoskPtt() = runBlocking {
+    fun replayFixtureThroughCausalOrVoskPtt(): Unit = runBlocking {
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue("Manual opt-in", arguments.getString("causalAudioPilot") == "true")
         val mode = arguments.getString("pttMode") ?: error("Use pttMode gemma or vosk")
@@ -38,6 +39,13 @@ class CausalAudioDevicePilotTest {
         val names = if (fixtureName == "all") STANDARD_FIXTURES else listOf(fixtureName)
         check(names.all { it in STANDARD_FIXTURES })
         val fixtureDirectory = context.filesDir.resolve("ptt-gemma-fixtures")
+        val dumpReference = arguments.getString("dumpSyntheticTts") == "true"
+        check(!dumpReference || fixtureName in listOf("digits", "name"))
+        val reference = if (dumpReference) {
+            val path = fixtureDirectory.resolve("tts-reference.wav")
+            check(!path.exists() || path.delete())
+            ReferenceSink(AndroidPcmAudioSink(), path)
+        } else null
         val vosk = VoskPttRecognizer(context.filesDir)
         val llm = LiteRtGemmaLanguageModel(context)
         val tts = PiperPlusReflectionSynthesizer(context)
@@ -47,7 +55,7 @@ class CausalAudioDevicePilotTest {
         val responses = Channel<ConversationEvent>(Channel.UNLIMITED)
         val engine = ConversationEngine(
             audioSource = source,
-            audioSink = AndroidPcmAudioSink(),
+            audioSink = reference ?: AndroidPcmAudioSink(),
             synthesizer = tts,
             speechRecognizer = object : LocalSpeechRecognizer {
                 override val isLoaded = false
@@ -114,11 +122,40 @@ class CausalAudioDevicePilotTest {
                 check(!timing.contains("\"queuedNs\":null")) { "Piper did not reach the speaker queue" }
                 withTimeout(5_000) { while (engine.hasSession) delay(5) }
             }
+            reference?.save()
         } finally {
             observer.cancel()
             engine.close()
             withTimeout(30_000) { engine.awaitClosed() }
             causal.close()
+        }
+    }
+
+    private class ReferenceSink(private val sink: PcmAudioSink, private val path: File) : PcmAudioSink by sink {
+        private var rate = 0
+        private var size = 0
+        private val sampleBytes = ByteArray(384_000)
+
+        override suspend fun begin(sampleRate: Int) {
+            sink.begin(sampleRate)
+            check(rate == 0 || rate == sampleRate)
+            rate = sampleRate
+        }
+
+        override suspend fun write(samples: ShortArray) {
+            sink.write(samples)
+            val limit = minOf(samples.size, (sampleBytes.size - size) / 2)
+            for (i in 0 until limit) {
+                val sample = samples[i].toInt()
+                sampleBytes[size++] = sample.toByte()
+                sampleBytes[size++] = (sample shr 8).toByte()
+            }
+        }
+
+        fun save() {
+            check(size > 0)
+            path.writeBytes(PcmWav.encode(sampleBytes.copyOf(size), rate))
+            Log.i(TAG, "synthetic-reference file=${path.name} rate=$rate samples=${size / 2}")
         }
     }
 
