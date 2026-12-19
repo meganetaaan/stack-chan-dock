@@ -19,9 +19,13 @@ const speech = configuredIrodori()
 if (!token || !key || token === key || !speech) throw new Error('Use distinct credentials and configure Irodori')
 const speak = trimIrodoriEnd(speech)
 const stop = new AbortController()
+if (process.send) process.once('disconnect', () => stop.abort())
 process.once('SIGINT', () => stop.abort())
 process.once('SIGTERM', () => stop.abort())
 function log(event: string) {
+  if (process.connected && ['Hub registered webrtc.ptt.v1', 'Hub disconnected', 'PTT ready', 'Hub session ended', 'peer closed', 'peer failed'].includes(event)) {
+    process.send?.(event)
+  }
   console.log(new Date().toISOString(), event)
 }
 
@@ -30,9 +34,13 @@ await listenForPeer({
 }, stop.signal, async (device, signal) => {
   if (!(device instanceof PeerDevice)) throw new Error('Expected WebRTC device')
   await device.connect(signal)
-  await runLocalConversation(device, signal, {
-    openInput: attempt => gemmaInput(key, attempt, log), speak,
-  }, log)
+  try {
+    await runLocalConversation(device, signal, {
+      openInput: attempt => gemmaInput(key, attempt, log), speak,
+    }, log)
+  } finally {
+    log('peer closed')
+  }
 }, (offer, signal, mode) => answerPeer(offer, signal, mode, {
   address, mediaTimeoutMs: 12000, diagnostic: log,
 }))
