@@ -7,10 +7,12 @@ import java.io.BufferedWriter
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -31,6 +34,15 @@ import jp.stackchan.localvoicepoc.piper.SpeechSynthesizer
 
 internal const val LOCAL_MODEL_SIZE = 1759669920L
 internal const val LOCAL_MODEL_HASH = "de80a83609274d9808ea59ddcafdf5ec6208b5e7c73aa273493a7b4250f59976"
+
+internal suspend fun awaitWorkerReady(
+    executor: Executor, stop: () -> Unit, read: () -> String,
+): String = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { stop() }
+    executor.execute {
+        if (continuation.isActive) continuation.resumeWith(runCatching(read))
+    }
+}
 
 internal class IrodoriLocalAssets(private val context: Context) {
     private val directory = File(context.filesDir, "irodori-pdd2")
@@ -88,6 +100,9 @@ internal class LocalIrodoriSynthesizer(private val context: Context) : SpeechSyn
         val timeouts = Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "Irodori pipe timeout").apply { isDaemon = true }
         }
+        val handshakes = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "Irodori worker readiness").apply { isDaemon = true }
+        }
     }
 
     private data class Command(val binary: File, val model: File, val voice: File)
@@ -120,7 +135,8 @@ internal class LocalIrodoriSynthesizer(private val context: Context) : SpeechSyn
         }
     }
 
-    private fun start(command: Command): Worker {
+    private suspend fun start(command: Command, register: (Worker) -> Unit = {}): Worker {
+        currentCoroutineContext().ensureActive()
         val process = ProcessBuilder(
             command.binary.path, "worker", command.model.path,
             "--threads", "4", "--precision", "int8", "--codec-decoder", "w768-48k",
@@ -129,12 +145,16 @@ internal class LocalIrodoriSynthesizer(private val context: Context) : SpeechSyn
         val worker = Worker(process, process.inputStream.bufferedReader(Charsets.UTF_8), process.outputStream.bufferedWriter(Charsets.UTF_8))
         resident.set(worker)
         return try {
-            val ready = Json.parseToJsonElement(worker.readLine(30)).jsonObject
+            register(worker)
+            val line = awaitWorkerReady(handshakes, worker::stop) { worker.readLine(30) }
+            val ready = Json.parseToJsonElement(line).jsonObject
             check(ready.getValue("type").jsonPrimitive.content == "ready")
             check(ready.getValue("model").jsonObject.getValue("sample_rate").jsonPrimitive.int == 48000)
             worker
         } catch (error: Exception) {
             discard(worker)
+            process.waitFor(5, TimeUnit.SECONDS)
+            if (error is CancellationException) throw error
             throw IllegalStateException("端末内Irodoriを起動できません", error)
         }
     }
@@ -145,9 +165,13 @@ internal class LocalIrodoriSynthesizer(private val context: Context) : SpeechSyn
             try {
                 gate.withLock {
                     val command = checkNotNull(installation) { "端末内Irodoriを準備してください" }
-                    val worker = resident.get()?.takeIf { it.process.isAlive } ?: start(command)
-                    active.set(worker)
-                    mine.set(worker)
+                    val register: (Worker) -> Unit = { worker ->
+                        mine.set(worker)
+                        active.set(worker)
+                    }
+                    val worker = resident.get()?.takeIf { it.process.isAlive }?.also(register) ?: start(command, register)
+                    currentCoroutineContext().ensureActive()
+                    check(active.get() === worker) { "端末内Irodoriの処理が停止しました" }
                     require(text.length in 1..4096) { "Irodoriで一度に合成できる文章の長さを超えています" }
                     val request = buildJsonObject {
                         put("type", "synthesize")
