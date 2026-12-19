@@ -7,15 +7,17 @@ import java.io.File
 class SelectableLanguageModel(
     context: Context,
     tools: DeviceToolRegistry = DeviceToolRegistry(context),
+    enableDirectAudio: Boolean = false,
     private val instructionOverlay: () -> String = { "" },
 ) : LocalLanguageModel {
-    private val liteRt = LiteRtGemmaLanguageModel(context)
+    private val liteRt = LiteRtGemmaLanguageModel(context, enableDirectAudio = enableDirectAudio)
     private val agentsA1 = AgentsA1LanguageModel(context, tools)
     @Volatile
     private var active: LocalLanguageModel? = null
 
     override val isLoaded: Boolean get() = active?.isLoaded == true
     override val backend: LanguageModelBackend? get() = active?.backend
+    override val supportsDirectAudio: Boolean get() = active?.supportsDirectAudio == true
 
     override suspend fun prepare(
         modelSpec: LanguageModelSpec,

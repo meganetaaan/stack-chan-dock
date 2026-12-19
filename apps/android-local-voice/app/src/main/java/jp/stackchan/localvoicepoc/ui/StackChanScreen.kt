@@ -153,6 +153,8 @@ fun StackChanScreen(
     onConversationPageVisible: (Boolean) -> Unit = {},
     onPickPttModel: () -> Unit = {},
     onSelectPttRecognizer: (Boolean) -> Unit = {},
+    onSelectCausalGemmaPtt: (Boolean) -> Unit = {},
+    onPrepareCausalGemma: () -> Unit = {},
 ) {
     var page by rememberSaveable { mutableStateOf(AppPage.CONVERSATION) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -201,6 +203,8 @@ fun StackChanScreen(
             onPrepareModels = onPrepareModels,
             onPickPttModel = onPickPttModel,
             onSelectPttRecognizer = onSelectPttRecognizer,
+            onSelectCausalGemmaPtt = onSelectCausalGemmaPtt,
+            onPrepareCausalGemma = onPrepareCausalGemma,
             onPickPiperModel = onPickPiperModel,
             onPickPiperConfig = onPickPiperConfig,
             onPickDictionary = onPickDictionary,
@@ -534,6 +538,8 @@ private fun SettingsScreen(
     state: MainUiState,
     onPickPttModel: () -> Unit,
     onSelectPttRecognizer: (Boolean) -> Unit,
+    onSelectCausalGemmaPtt: (Boolean) -> Unit,
+    onPrepareCausalGemma: () -> Unit,
     onBack: () -> Unit,
     onImportReferenceEncoder: () -> Unit = {},
     onCreateReferenceVoice: (String) -> Unit = {},
@@ -680,14 +686,32 @@ private fun SettingsScreen(
                 SettingsSection(
                     title = "押して話すときの音声認識",
                     icon = LucideR.drawable.lucide_ic_mic,
-                    summary = if (state.voskEnabled) "録音中から認識（Vosk）" else "録音後に認識（Whisper）",
+                    summary = if (state.causalGemmaPtt) "録音中から端末内のGemmaに入力" else if (state.voskEnabled) "録音中から認識（Vosk）" else "録音後に認識（Whisper）",
                 ) {
-                    StatusRow("認識方式", if (state.voskEnabled) "Vosk 日本語（逐次）" else "Whisper（一括）")
+                    StatusRow("認識方式", if (state.causalGemmaPtt) "Gemma 4 E2B（逐次・実験）" else if (state.voskEnabled) "Vosk 日本語（逐次）" else "Whisper（一括）")
+                    if (state.causalGemmaAvailable) {
+                        OutlinedButton(
+                            enabled = state.canStartModelMutation,
+                            onClick = { onSelectCausalGemmaPtt(!state.causalGemmaPtt) },
+                        ) {
+                            Text(if (state.causalGemmaPtt) "Gemmaの使用をやめる" else "Gemmaの逐次入力を使う")
+                        }
+                    }
+                    if (state.causalGemmaPtt) {
+                        Text(state.causalGemmaStatus.ifBlank { "Gemmaの状態を確認中" })
+                        Text("押して話すときだけ有効です。この方式ではMCPツールと会話履歴を使いません。")
+                        if (!state.causalGemmaReady && !state.causalGemmaBusy) {
+                            Text("初回のみ、モデルの取得に約3.4 GBの通信が必要です。")
+                            OutlinedButton(enabled = state.canStartModelMutation, onClick = onPrepareCausalGemma) {
+                                Text("モデルを準備してGemmaを起動")
+                            }
+                        }
+                    }
                     if (state.voskInstalled) {
                         OutlinedButton(
                             enabled = state.canStartModelMutation,
-                            onClick = { onSelectPttRecognizer(!state.voskEnabled) },
-                        ) { Text(if (state.voskEnabled) "Whisper に戻す" else "Vosk を使う") }
+                            onClick = { onSelectPttRecognizer(state.causalGemmaPtt || !state.voskEnabled) },
+                        ) { Text(if (state.voskEnabled && !state.causalGemmaPtt) "Whisper に戻す" else "Vosk を使う") }
                     } else {
                         val links = LocalUriHandler.current
                         Text("録音中から認識します。公式の日本語モデル（約 50 MB、Apache 2.0）を取り込むと使えます。")

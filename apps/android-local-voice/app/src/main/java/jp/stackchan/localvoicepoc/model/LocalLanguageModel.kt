@@ -33,12 +33,15 @@ data class GenerationRequest(
     val history: List<DialogueMessage>,
     val userText: String,
     val sampling: SamplingProfile = SamplingProfile(),
+    val audioWav: ByteArray? = null,
+    val freshConversation: Boolean = false,
 )
 
 /** Runtime-independent boundary used by the conversation coordinator. */
 interface LocalLanguageModel : AutoCloseable {
     val isLoaded: Boolean
     val backend: LanguageModelBackend?
+    val supportsDirectAudio: Boolean get() = false
 
     suspend fun prepare(
         modelSpec: LanguageModelSpec,

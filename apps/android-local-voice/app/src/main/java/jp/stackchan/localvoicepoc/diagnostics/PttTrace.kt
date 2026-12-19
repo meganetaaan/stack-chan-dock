@@ -26,6 +26,7 @@ internal class PttTrace(
     var sentenceNs: Long? = null
     var ttsNs: Long? = null
     var queuedNs: Long? = null
+    var pcmBytesBeforeRelease = 0
     var mode = "whisper"
     var outcome = "error"
 
@@ -42,6 +43,7 @@ internal class PttTrace(
             "lastPcmNs" to lastPcmNs,
             "firstAcceptNs" to firstAcceptNs,
             "finalNs" to finalNs,
+            "pcmBytesBeforeRelease" to pcmBytesBeforeRelease,
             "textNs" to textNs,
             "sentenceNs" to sentenceNs,
             "ttsNs" to ttsNs,

@@ -2,6 +2,7 @@ package jp.stackchan.localvoicepoc.conversation
 
 import jp.stackchan.localvoicepoc.audio.PcmAudioSink
 import jp.stackchan.localvoicepoc.audio.PcmAudioSource
+import jp.stackchan.localvoicepoc.audio.PcmWav
 import jp.stackchan.localvoicepoc.model.GenerationRequest
 import jp.stackchan.localvoicepoc.model.LanguageModelBackend
 import jp.stackchan.localvoicepoc.model.LanguageModelBackendPreference
@@ -35,6 +36,111 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class ConversationEngineTest {
+    @Test
+    fun causalPttFeedsAudioBeforeReleaseThenSpeaksThroughTheExistingSink() = runBlocking {
+        val source = PushAudioSource()
+        val sink = RecordingSink()
+        val first = CompletableDeferred<ByteArray>()
+        val finishes = AtomicInteger(0)
+        val causal = object : CausalAudioPtt {
+            override fun reply(frames: Flow<ByteArray>, instructions: String, onAppend: (Int) -> Unit) = flow {
+                check(instructions.isNotBlank())
+                frames.collect { frame ->
+                    first.complete(frame)
+                    onAppend(frame.size)
+                }
+                finishes.incrementAndGet()
+                emit("Gemma.")
+            }
+        }
+        val engine = ConversationEngine(
+            source, sink, OneChunkSynthesizer, UnusedRecognizer, FakeLanguageModel(emptyFlow()),
+            causalAudioPtt = { causal },
+        )
+        val pcm = ByteArray(9_000) { (it % 117).toByte() }
+        try {
+            engine.startPushToTalk()
+            source.frames.send(pcm)
+            assertTrue(pcm.contentEquals(withTimeout(TEST_TIMEOUT_MS) { first.await() }))
+            assertEquals(0, finishes.get())
+            assertFalse(sink.pcmWritten.isCompleted)
+            engine.stopPushToTalkAndProcess()
+            withTimeout(TEST_TIMEOUT_MS) { sink.pcmWritten.await() }
+            assertEquals(1, finishes.get())
+        } finally {
+            engine.close()
+            withTimeout(TEST_TIMEOUT_MS) { engine.awaitClosed() }
+        }
+    }
+
+    @Test
+    fun causalPttCancellationNeverCommitsOrSpeaks() = runBlocking {
+        val source = PushAudioSource()
+        val sink = RecordingSink()
+        val received = CompletableDeferred<Unit>()
+        val finishes = AtomicInteger(0)
+        val causal = object : CausalAudioPtt {
+            override fun reply(frames: Flow<ByteArray>, instructions: String, onAppend: (Int) -> Unit) = flow {
+                frames.collect { received.complete(Unit) }
+                finishes.incrementAndGet()
+                emit("Unexpected reply.")
+            }
+        }
+        val engine = ConversationEngine(
+            source, sink, OneChunkSynthesizer, UnusedRecognizer, FakeLanguageModel(emptyFlow()),
+            causalAudioPtt = { causal },
+        )
+        try {
+            engine.startPushToTalk()
+            source.frames.send(ByteArray(9_000))
+            withTimeout(TEST_TIMEOUT_MS) { received.await() }
+            withTimeout(TEST_TIMEOUT_MS) { engine.stop() }
+            assertEquals(0, finishes.get())
+            assertFalse(sink.pcmWritten.isCompleted)
+        } finally {
+            engine.close()
+            withTimeout(TEST_TIMEOUT_MS) { engine.awaitClosed() }
+        }
+    }
+
+    @Test
+    fun directPttSendsOriginalPcmOnlyAfterReleaseAndUsesExistingSpeechOutput() = runBlocking {
+        val source = PushAudioSource()
+        val sink = RecordingSink()
+        val sentRequest = CompletableDeferred<GenerationRequest>()
+        val llm = object : LocalLanguageModel by FakeLanguageModel(emptyFlow()) {
+            override val supportsDirectAudio = true
+            override fun generate(request: GenerationRequest): Flow<String> = flow {
+                sentRequest.complete(request)
+                emit("Positive test reply.")
+            }
+        }
+        val engine = ConversationEngine(
+            audioSource = source,
+            audioSink = sink,
+            synthesizer = OneChunkSynthesizer,
+            speechRecognizer = UnusedRecognizer,
+            languageModel = llm,
+            directAudioPtt = { true },
+        )
+        val pcm = ByteArray(9_000) { (it % 117).toByte() }
+        try {
+            engine.startPushToTalk()
+            source.frames.send(pcm)
+            assertFalse("the whole-turn pilot does not prefill", sentRequest.isCompleted)
+            engine.stopPushToTalkAndProcess()
+            val request = withTimeout(TEST_TIMEOUT_MS) { sentRequest.await() }
+            assertTrue(request.freshConversation)
+            assertTrue(request.history.isEmpty())
+            assertTrue(pcm.contentEquals(PcmWav.decode(requireNotNull(request.audioWav), source.sampleRate, pcm.size / 2)))
+            withTimeout(TEST_TIMEOUT_MS) { sink.pcmWritten.await() }
+        } finally {
+            engine.stop()
+            engine.close()
+            withTimeout(TEST_TIMEOUT_MS) { engine.awaitClosed() }
+        }
+    }
+
     @Test
     fun automaticConversationReportsListeningOnlyAfterTheFirstPcmFrame() = runBlocking {
         val source = PushAudioSource()
