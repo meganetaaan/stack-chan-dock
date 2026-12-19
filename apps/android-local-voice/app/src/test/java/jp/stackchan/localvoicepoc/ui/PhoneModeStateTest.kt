@@ -57,6 +57,7 @@ class PhoneModeStateTest {
                 TtsBackend.SANO -> state.copy(sanoLoaded=true)
                 TtsBackend.POCKET -> state.copy(pocketLoaded=true)
                 TtsBackend.IRODORI -> state.copy(irodoriLoaded=true)
+                TtsBackend.IRODORI_LOCAL -> state.copy(irodoriLocalLoaded=true)
             }
             assertTrue("tts=$tts",loaded.pipelineReady)
         }

@@ -1,0 +1,111 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9309234..24e11e8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -199,6 +199,16 @@ if(IRODORI_STATIC_RUNTIME)
+     target_link_options(irodori-cpu PRIVATE -static-libstdc++ -static-libgcc)
+ endif()
+ 
++# The Android app needs only the local, explicit-file JSONL worker.
++add_executable(irodori-worker EXCLUDE_FROM_ALL tools/main.cpp tools/serve.cpp tools/worker.cpp tools/models.cpp)
++target_compile_definitions(irodori-worker PRIVATE IRODORI_WORKER_ONLY)
++target_include_directories(irodori-worker PRIVATE ${CMAKE_BINARY_DIR}/generated)
++target_link_libraries(irodori-worker PRIVATE irodori)
++if(ANDROID)
++    set_target_properties(irodori-worker PROPERTIES OUTPUT_NAME libirodori_worker.so)
++    target_link_options(irodori-worker PRIVATE -Wl,-z,max-page-size=16384)
++endif()
++
+ add_executable(gguf-dump tools/gguf-dump.cpp)
+ target_link_libraries(gguf-dump PRIVATE irodori)
+ 
+diff --git a/tools/main.cpp b/tools/main.cpp
+index fd006ce..40ecf38 100644
+--- a/tools/main.cpp
++++ b/tools/main.cpp
+@@ -10,6 +10,7 @@
+ #include "version.h"
+ #include "voice.h"
+ 
++#ifndef IRODORI_WORKER_ONLY
+ namespace {
+ 
+ const char * kUsage =
+@@ -27,9 +28,19 @@ const char * kUsage =
+     "with :q8_0 (the default) or :f16.\n";
+ 
+ }  // namespace
++#endif
+ 
+ int main(int argc, char ** argv) {
+     const std::string command = argc > 1 ? argv[1] : "";
++#ifdef IRODORI_WORKER_ONLY
++    if (command == "worker") return irodori::serve(argc, argv);
++    if (command == "--version") {
++        std::printf("irodori-cpu %s\n", IRODORI_CPU_VERSION);
++        return 0;
++    }
++    std::fputs("usage: irodori-worker worker MODEL.gguf [options]\n", stderr);
++    return 2;
++#else
+     if (command == "worker" || command == "say" || command == "serve" || command == "options") return irodori::serve(argc, argv);
+     try {
+         if (command == "--version" || command == "version") {
+@@ -49,4 +60,5 @@ int main(int argc, char ** argv) {
+         std::fprintf(stderr, "error: %s\n", e.what());
+         return 1;
+     }
++#endif
+ }
+diff --git a/tools/models.cpp b/tools/models.cpp
+index b0184a7..214ff2d 100644
+--- a/tools/models.cpp
++++ b/tools/models.cpp
+@@ -23,6 +23,7 @@ namespace fs = std::filesystem;
+ 
+ namespace irodori {
+ 
++#ifndef IRODORI_WORKER_ONLY
+ // speech.cpp's tools/catalog/catalog.json at 3df264c for v5 and v5-mf and 039751a for PDD. Each file comes from the
+ // repository at the pinned revision and must have the SHA-256 given. Its default type is speech.cpp's too.
+ const std::vector<CatalogModel> & catalog() {
+@@ -43,6 +44,8 @@ const std::vector<CatalogModel> & catalog() {
+     return models;
+ }
+ 
++#endif
++
+ std::string catalog_name(const Synthesizer & synth) {
+     if (synth.fixed_steps()) return "irodori-tts-v5-pdd" + std::to_string(synth.default_steps());
+     return synth.guided() ? "irodori-tts-v5" : "irodori-tts-v5-mf";
+@@ -52,6 +55,7 @@ std::string info_name(const Gguf & model, const Synthesizer & synth) {
+     return synth.fixed_steps() ? catalog_name(synth) : model.str("general.name");
+ }
+ 
++#ifndef IRODORI_WORKER_ONLY
+ namespace {
+ 
+ fs::path environment(const char * name) {
+@@ -228,4 +232,5 @@ std::string model_file(const std::string & argument) {
+     return (fs::is_regular_file(path, e) ? path : pull(argument)).string();
+ }
+ 
++#endif
+ }  // namespace irodori
+diff --git a/tools/serve.cpp b/tools/serve.cpp
+index 4eeac90..db08b20 100644
+--- a/tools/serve.cpp
++++ b/tools/serve.cpp
+@@ -238,8 +238,12 @@ int serve(int argc, char ** argv) {
+             std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
+                          threads_reason().c_str(), lanes.c_str(), o.low_memory ? ", low-memory" : "");
+         }
++#ifdef IRODORI_WORKER_ONLY
++        const Gguf model(o.model);
++#else
+         if (command == "serve") return run_server(o, kernels);
+         const Gguf model(model_file(o.model));
++#endif
+         if (command == "options") {
+             // A low-memory synthesizer packs nothing; the options need only the file's keys.
+             const Synthesizer synth(model, kernels, o.precision, true);

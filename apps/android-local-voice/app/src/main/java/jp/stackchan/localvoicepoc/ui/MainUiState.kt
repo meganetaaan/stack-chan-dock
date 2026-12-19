@@ -53,6 +53,9 @@ data class MainUiState(
     val ttsBackend: jp.stackchan.localvoicepoc.voicevox.TtsBackend = jp.stackchan.localvoicepoc.voicevox.TtsBackend.PIPER,
     val irodoriUrl: String = "",
     val irodoriLoaded: Boolean = false,
+    val irodoriLocalAvailable: Boolean = false,
+    val irodoriLocalBusy: Boolean = false,
+    val irodoriLocalLoaded: Boolean = false,
     val piper2Available: Boolean = false,
     val pocketAvailable: Boolean = false,
     val pocketLoaded: Boolean = false,
@@ -116,7 +119,7 @@ data class MainUiState(
         get() = canPreparePiper && piperModelPresent && piperConfigPresent && piperDictionaryPresent
 
     val canStartModelMutation: Boolean
-        get() = !pocketVoices.busy && !referenceRecording.open && sdkStatus is SdkBootstrap.Status.Ready && phase == ConversationPhase.IDLE && !audioTransition && !modelSetupRunning && !piperBusy && !voicevoxBusy && !sanoBusy && !pocketBusy && !ttsPreviewRunning && !voicevoxDiagnosticRunning
+        get() = !pocketVoices.busy && !referenceRecording.open && sdkStatus is SdkBootstrap.Status.Ready && phase == ConversationPhase.IDLE && !audioTransition && !modelSetupRunning && !piperBusy && !voicevoxBusy && !irodoriLocalBusy && !sanoBusy && !pocketBusy && !ttsPreviewRunning && !voicevoxDiagnosticRunning
 
     val canManageReferenceVoices: Boolean
         get() = referenceRecording.open && canChoosePocketVoices
@@ -125,7 +128,7 @@ data class MainUiState(
         get() = !pocketVoices.busy && !audioTransition &&
             (!referenceRecording.open || (referenceRecording.phase == jp.stackchan.localvoicepoc.recording.RecordingPhase.IDLE && referenceRecording.draft == null && referenceRecording.deletePrompt == null)) &&
             phase == ConversationPhase.IDLE && ttsBackend == jp.stackchan.localvoicepoc.voicevox.TtsBackend.POCKET && pocketLoaded &&
-            !modelSetupRunning && !piperBusy && !voicevoxBusy && !sanoBusy && !pocketBusy && !ttsPreviewRunning && !voicevoxDiagnosticRunning
+            !modelSetupRunning && !piperBusy && !voicevoxBusy && !irodoriLocalBusy && !sanoBusy && !pocketBusy && !ttsPreviewRunning && !voicevoxDiagnosticRunning
 
     val voiceReady: Boolean
         get() = when (ttsBackend) {
@@ -134,13 +137,14 @@ data class MainUiState(
             jp.stackchan.localvoicepoc.voicevox.TtsBackend.SANO -> sanoLoaded
             jp.stackchan.localvoicepoc.voicevox.TtsBackend.POCKET -> pocketLoaded
             jp.stackchan.localvoicepoc.voicevox.TtsBackend.IRODORI -> irodoriLoaded
+            jp.stackchan.localvoicepoc.voicevox.TtsBackend.IRODORI_LOCAL -> irodoriLocalLoaded
         }
 
     val assetsReady: Boolean
-        get() = sdkStatus is SdkBootstrap.Status.Ready && modelsReady && voiceReady && !modelSetupRunning && !piperBusy && !voicevoxBusy && !sanoBusy && !pocketBusy
+        get() = sdkStatus is SdkBootstrap.Status.Ready && modelsReady && voiceReady && !modelSetupRunning && !piperBusy && !voicevoxBusy && !irodoriLocalBusy && !sanoBusy && !pocketBusy
 
     val canChangeAudioMode: Boolean
-        get() = !pocketVoices.busy && !referenceRecording.open && !audioTransition && !modelSetupRunning && !piperBusy && !voicevoxBusy && !sanoBusy && !pocketBusy && !voicevoxDiagnosticRunning
+        get() = !pocketVoices.busy && !referenceRecording.open && !audioTransition && !modelSetupRunning && !piperBusy && !voicevoxBusy && !irodoriLocalBusy && !sanoBusy && !pocketBusy && !voicevoxDiagnosticRunning
 
     val canRequestMicrophone: Boolean
         get() = !pocketVoices.busy && !referenceRecording.open && audioMode == jp.stackchan.localvoicepoc.audio.ConversationAudioMode.PHONE && assetsReady && !microphoneGranted && !audioTransition && !ttsPreviewRunning
