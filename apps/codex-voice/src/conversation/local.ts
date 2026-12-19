@@ -138,6 +138,7 @@ export async function runLocalConversation(
             }
           }
         }, attempt, 'openInput' in services ? () => services.openInput(attempt) : undefined)
+          .finally(() => log('PTT standby'))
       },
     }), signal)
   } finally {
