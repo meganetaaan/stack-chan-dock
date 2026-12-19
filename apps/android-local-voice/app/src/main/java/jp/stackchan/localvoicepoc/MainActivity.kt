@@ -127,6 +127,7 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
         onConfirmDeleteReferenceRecording = viewModel::confirmDeleteReferenceRecording,
         onAudioModeSelected = viewModel::selectAudioMode,
         onTtsBackendSelected = viewModel::selectTtsBackend,
+        onConnectIrodori = viewModel::connectIrodori,
         onPrepareVoicevox = viewModel::prepareVoicevox,
         onPrepareSano = viewModel::prepareSano,
         onPreparePocketPresets = viewModel::preparePocketPresets,

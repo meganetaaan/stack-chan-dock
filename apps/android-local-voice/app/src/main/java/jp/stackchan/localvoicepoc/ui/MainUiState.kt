@@ -51,6 +51,8 @@ data class MainUiState(
     val microphoneGranted: Boolean = false,
     val microphoneDenied: Boolean = false,
     val ttsBackend: jp.stackchan.localvoicepoc.voicevox.TtsBackend = jp.stackchan.localvoicepoc.voicevox.TtsBackend.PIPER,
+    val irodoriUrl: String = "",
+    val irodoriLoaded: Boolean = false,
     val piper2Available: Boolean = false,
     val pocketAvailable: Boolean = false,
     val pocketLoaded: Boolean = false,
@@ -131,6 +133,7 @@ data class MainUiState(
             jp.stackchan.localvoicepoc.voicevox.TtsBackend.VOICEVOX -> voicevoxLoaded
             jp.stackchan.localvoicepoc.voicevox.TtsBackend.SANO -> sanoLoaded
             jp.stackchan.localvoicepoc.voicevox.TtsBackend.POCKET -> pocketLoaded
+            jp.stackchan.localvoicepoc.voicevox.TtsBackend.IRODORI -> irodoriLoaded
         }
 
     val assetsReady: Boolean

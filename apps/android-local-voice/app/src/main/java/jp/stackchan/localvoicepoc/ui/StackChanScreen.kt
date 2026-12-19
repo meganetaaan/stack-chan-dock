@@ -131,6 +131,7 @@ fun StackChanScreen(
     onConfirmDeleteReferenceRecording: () -> Unit = {},
     onAudioModeSelected: (ConversationAudioMode) -> Unit = {},
     onTtsBackendSelected: (TtsBackend) -> Unit = {},
+    onConnectIrodori: (String, String) -> Unit = { _, _ -> },
     onPrepareVoicevox: () -> Unit = {},
     onPrepareSano: () -> Unit = {},
     onPreparePocketPresets: () -> Unit = {},
@@ -209,6 +210,7 @@ fun StackChanScreen(
             onDeleteMcpProfile = onDeleteMcpProfile,
             snackbarHostState = snackbarHostState,
             onTtsBackendSelected = onTtsBackendSelected,
+            onConnectIrodori = onConnectIrodori,
             onPrepareVoicevox = onPrepareVoicevox,
             onPrepareSano = onPrepareSano,
             onPreparePocketPresets = onPreparePocketPresets,
@@ -549,6 +551,7 @@ private fun SettingsScreen(
     onDeleteMcpProfile: (String) -> Unit,
     snackbarHostState: SnackbarHostState,
     onTtsBackendSelected: (TtsBackend) -> Unit,
+    onConnectIrodori: (String, String) -> Unit,
     onPrepareVoicevox: () -> Unit,
     onPrepareSano: () -> Unit,
     onPreparePocketPresets: () -> Unit,
@@ -606,6 +609,7 @@ private fun SettingsScreen(
                         TtsPreviewControls(state, onPreviewVoice, onStopVoicePreview)
                     }
                     when (state.ttsBackend) {
+                        TtsBackend.IRODORI -> IrodoriSetup(state, onConnectIrodori)
                         TtsBackend.VOICEVOX -> VoicevoxSetup(state, onPrepareVoicevox)
                         TtsBackend.POCKET -> jp.stackchan.localvoicepoc.pocket.PocketSetup(
                             state, onPreparePocket, onPickPocketAsset, onImportReferenceEncoder,
@@ -1260,6 +1264,7 @@ private fun TtsSelector(state: MainUiState, select: (TtsBackend) -> Unit) {
                             TtsBackend.VOICEVOX -> state.voicevoxAvailable
                             TtsBackend.SANO -> state.sanoAvailable
                             TtsBackend.POCKET -> state.pocketAvailable
+                            TtsBackend.IRODORI -> true
                         }
                         val description = when (backend) {
                             TtsBackend.PIPER -> "おすすめの声"
@@ -1267,6 +1272,7 @@ private fun TtsSelector(state: MainUiState, select: (TtsBackend) -> Unit) {
                             TtsBackend.VOICEVOX -> "ずんだもん・ノーマル"
                             TtsBackend.SANO -> "小さなデータで使える日本語音声"
                             TtsBackend.POCKET -> "標準の声と自分の録音・非商用評価用"
+                            TtsBackend.IRODORI -> "NucBoxに返答テキストを送って合成"
                         }
                         SettingChoice(
                             title = backend.displayName,
@@ -1283,6 +1289,28 @@ private fun TtsSelector(state: MainUiState, select: (TtsBackend) -> Unit) {
             confirmButton = { TextButton(onClick = { choosing = false }) { Text("閉じる") } },
         )
     }
+}
+
+@Composable
+private fun IrodoriSetup(state: MainUiState, connect: (String, String) -> Unit) {
+    var url by remember(state.irodoriUrl) { mutableStateOf(state.irodoriUrl) }
+    var token by remember { mutableStateOf("") }
+    Text("この声を選ぶと、返答テキストを設定したサーバーに送ります。録音音声は送りません。")
+    OutlinedTextField(
+        value = url, onValueChange = { url = it }, singleLine = true,
+        label = { Text("サーバーのHTTPS URL") }, modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = token, onValueChange = { token = it }, singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        label = { Text("アクセストークン") }, modifier = Modifier.fillMaxWidth(),
+    )
+    Button(
+        enabled = state.canStartModelMutation && url.isNotBlank(),
+        onClick = { connect(url, token); token = "" },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(if (state.voicevoxBusy) "接続を確認中" else "接続を確認して保存") }
+    if (state.irodoriLoaded) Text("接続済み")
 }
 
 @Composable
