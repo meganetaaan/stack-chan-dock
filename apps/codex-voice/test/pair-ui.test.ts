@@ -8,6 +8,17 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { peerPhase } from '../src/peer/pair-page.js'
+
+test('closing a peer after Hub disconnect waits for fresh registration', () => {
+  const ready = peerPhase('online', 'PTT ready')
+  assert.equal(ready, 'ready')
+  assert.equal(peerPhase(ready, 'peer closed'), 'online')
+  const disconnected = peerPhase(ready, 'Hub disconnected')
+  assert.equal(peerPhase(disconnected, 'peer closed'), 'connecting')
+  assert.equal(peerPhase(disconnected, 'PTT ready'), 'connecting')
+  assert.equal(peerPhase(disconnected, 'Hub registered webrtc.ptt.v1'), 'online')
+})
 
 test('loopback pairing rejects foreign origins and never returns the credential', { timeout: 15000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pair-ui-'))

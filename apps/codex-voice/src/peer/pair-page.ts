@@ -1,3 +1,13 @@
+export function peerPhase(current: string, event: unknown): string {
+  if (event === 'Hub registered webrtc.ptt.v1') return 'online'
+  if (event === 'Hub disconnected') return 'connecting'
+  if (current === 'online' && event === 'PTT ready') return 'ready'
+  if (current === 'ready' && (event === 'Hub session ended' || event === 'peer closed' || event === 'peer failed')) {
+    return 'online'
+  }
+  return current
+}
+
 export function pairingPage(nonce: string) {
   return `<!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

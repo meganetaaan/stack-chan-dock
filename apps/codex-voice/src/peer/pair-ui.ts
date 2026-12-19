@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { privateAddress } from './provider.js'
-import { pairingPage } from './pair-page.js'
+import { pairingPage, peerPhase } from './pair-page.js'
 
 const [origin, gemma, ip, dir, portArg] = process.argv.slice(2)
 const port = Number(portArg)
@@ -37,10 +37,7 @@ function start(deviceId: string) {
   child = worker
   worker.on('message', event => {
     if (child !== worker) return
-    if (event === 'Hub registered webrtc.ptt.v1' || event === 'Hub session ended' ||
-        event === 'peer closed' || event === 'peer failed') phase = 'online'
-    if (event === 'PTT ready') phase = 'ready'
-    if (event === 'Hub disconnected') phase = 'connecting'
+    phase = peerPhase(phase, event)
   })
   function ended() {
     if (child !== worker) return
