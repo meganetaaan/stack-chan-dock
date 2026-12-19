@@ -28,7 +28,7 @@ import {
   type ConversationResultEvent,
 } from '../usb/events.js'
 
-const RESULT_CACHE_SIZE = 64
+const RESULT_RETENTION_MS = 10_000
 
 export type ConversationAudioRuntime = {
   run(signal: AbortSignal): Promise<void>
@@ -153,7 +153,19 @@ export class ConversationSessionController {
     this.#signalWake()
   }
 
-  async runWithAppServer(appServer: CodexAppServer, signal: AbortSignal): Promise<void> {
+  runWithAppServer(appServer: CodexAppServer, signal: AbortSignal): Promise<void> {
+    return this.runWithAudio(
+      state => this.#audioFactory(appServer, this.#device, this.#voice, state),
+      signal,
+      appServer.rpc.closed,
+    )
+  }
+
+  async runWithAudio(
+    createAudio: (state: RealtimeAudioStateSink) => ConversationAudioRuntime,
+    signal: AbortSignal,
+    serverClosed?: Promise<Error | undefined>,
+  ): Promise<void> {
     if (this.#closed) throw new Error('conversation session controller is closed')
     if (this.#attachment?.active) throw new Error('an app-server is already attached')
     const attachment: Attachment = {
@@ -170,7 +182,7 @@ export class ConversationSessionController {
     const onProcessAbort = () => abortAttachment(signal.reason ?? abortError())
     if (signal.aborted) onProcessAbort()
     else signal.addEventListener('abort', onProcessAbort, { once: true })
-    void appServer.rpc.closed.then((error) => {
+    void serverClosed?.then((error) => {
       abortAttachment(error ?? new Error('codex app-server disconnected'))
     })
     void this.#device.closed.then((error) => {
@@ -201,12 +213,7 @@ export class ConversationSessionController {
           if (attempt.signal.aborted || !this.#desired) continue
           const startedAt = performance.now()
           try {
-            const audio = this.#audioFactory(
-              appServer,
-              this.#device,
-              this.#voice,
-              (state) => this.#acceptAudioState(generation, state),
-            )
+            const audio = createAudio(state => this.#acceptAudioState(generation, state))
             await audio.run(attempt.signal)
             if (this.#desired && !attempt.signal.aborted) {
               throw new Error('Codex realtime audio bridge stopped unexpectedly')
@@ -382,11 +389,10 @@ export class ConversationSessionController {
 
   #rememberResult(requestId: string, result: Promise<ConversationResultEvent>): void {
     this.#requestResults.set(requestId, result)
-    while (this.#requestResults.size > RESULT_CACHE_SIZE) {
-      const oldest = this.#requestResults.keys().next().value
-      if (oldest === undefined) break
-      this.#requestResults.delete(oldest)
-    }
+    void result.then(() => {
+      const timer = setTimeout(() => this.#requestResults.delete(requestId), RESULT_RETENTION_MS)
+      timer.unref?.()
+    }, () => {})
   }
 
   #signalWake(): void {

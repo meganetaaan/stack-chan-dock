@@ -596,3 +596,19 @@ function enumerateSequences<const T extends readonly string[]>(
   }
   return sequences
 }
+
+it('does not restart a stopped conversation on a retry after a burst of requests', async () => {
+  const device = new FakeDevice()
+  const controller = new ConversationSessionController(device, undefined)
+  try {
+    const start = request('conversation.start', 'first')
+    const original = await controller.handleRequest(start)
+    for (let i = 0; i < 65; i++) {
+      await controller.handleRequest(request('conversation.stop', String(i)))
+    }
+    expect(await controller.handleRequest(start)).toEqual(original)
+    expect(controller.desired).toBe(false)
+  } finally {
+    await controller.close()
+  }
+})

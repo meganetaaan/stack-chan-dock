@@ -1,3 +1,4 @@
+import type { StackChanDevice } from './types.js'
 import { performance } from 'node:perf_hooks'
 import { delay } from './async.js'
 import { ApprovalManager } from './approval/manager.js'
@@ -32,12 +33,37 @@ export type ApplicationOptions = ApplicationRunOptions & {
 export async function runApplication(options: ApplicationOptions, signal: AbortSignal): Promise<void> {
   await assertVoiceEffectAvailable(options.workspace.session.voiceEffect)
   const assistantSpeech = configuredIrodori()
+  const url = process.env.STACKCHAN_DOCK_HUB
+  if (url !== undefined) {
+    if (process.env.STACKCHAN_DOCK_TRUST_WORKSPACE_PEER !== '1') {
+      throw new NonRetryableError('configuration',
+        'Hub peers can control this Codex workspace. Set STACKCHAN_DOCK_TRUST_WORKSPACE_PEER=1 only for a trusted Hub and device.')
+    }
+    const { listenForPeer } = await import('./peer/hub.js')
+    const mode = process.env.STACKCHAN_DOCK_MODE ?? 'ptt'
+    if (mode !== 'auto' && mode !== 'ptt') throw new Error('Invalid STACKCHAN_DOCK_MODE')
+    return listenForPeer({
+      url, mode,
+      token: process.env.STACKCHAN_DOCK_TOKEN ?? '',
+      deviceId: process.env.STACKCHAN_DOCK_DEVICE ?? '',
+    }, signal, (peer, session) => runDevice(options, session, signal, assistantSpeech, peer))
+  }
+  return runDevice(options, signal, signal, assistantSpeech)
+}
+
+async function runDevice(
+  options: ApplicationOptions,
+  signal: AbortSignal,
+  shutdown: AbortSignal,
+  assistantSpeech: ReturnType<typeof configuredIrodori>,
+  peer?: StackChanDevice,
+): Promise<void> {
   let threadId: string | undefined
   const usbBackoff = new ExponentialRetryBackoff()
 
   while (!signal.aborted) {
     const usbAttemptStartedAt = performance.now()
-    const device = new UsbStackChanDevice(
+    const device = peer ?? new UsbStackChanDevice(
       options.portPath
         ? { portPath: options.portPath }
         : options.deviceId
@@ -48,7 +74,7 @@ export async function runApplication(options: ApplicationOptions, signal: AbortS
     try {
       const capabilities = await device.connect(signal)
       console.log(
-        `CoreS3 USB接続: maxPayload=${capabilities.maxPayload} event=${capabilities.event} status=${capabilities.statusIcon} statusExtended=${capabilities.statusExtended}`,
+        `CoreS3 ${peer ? 'WebRTC' : 'USB'}接続: maxPayload=${capabilities.maxPayload} event=${capabilities.event} status=${capabilities.statusIcon} statusExtended=${capabilities.statusExtended}`,
       )
       controller = new ConversationSessionController(
         device,
@@ -168,7 +194,7 @@ export async function runApplication(options: ApplicationOptions, signal: AbortS
             appServer.off('notification', onTaskNotification)
           }
           if (approvalManager) {
-            if (signal.aborted || terminalFailure) await approvalManager.declineAll()
+            if (shutdown.aborted || terminalFailure) await approvalManager.declineAll()
             else await approvalManager.suspendDeviceViews()
             approvalManager.unbindDevice(device)
           }
@@ -193,7 +219,7 @@ export async function runApplication(options: ApplicationOptions, signal: AbortS
       await device.close()
     }
 
-    if (signal.aborted) break
+    if (peer || signal.aborted) break
     const retryMilliseconds = usbBackoff.afterFailure(
       performance.now() - usbAttemptStartedAt,
     )
