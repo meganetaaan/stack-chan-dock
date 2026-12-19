@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,9 +10,40 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { peerPhase } from '../src/peer/pair-page.js'
 
+test('worker uses the assigned credential and exits on supervisor disconnect', { timeout: 15000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dock-worker-'))
+  const key = join(dir, 'gemma')
+  writeFileSync(key, 'test-gemma')
+  const mock = `globalThis.fetch = async (_, options) => {
+    process.send(options.headers.Authorization === 'Bearer assigned')
+    return new Response(null, {status:503})
+  }`
+  const worker = fork(new URL('../src/peer/hub-ptt.js', import.meta.url), [
+    'https://example.test', 'device', '--ipc', key, '192.168.1.2',
+  ], {
+    execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(mock)],
+    env: { ...process.env, STACKCHAN_IRODORI_URL: 'http://127.0.0.1:18765', STACKCHAN_IRODORI_TOKEN_FILE: '' },
+  })
+  t.after(() => {
+    if (worker.exitCode === null) worker.kill()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const signal = AbortSignal.timeout(10000)
+  const result = once(worker, 'message', { signal })
+  worker.send({ credential: 'assigned' })
+  assert.equal((await result)[0], true)
+  const exited = once(worker, 'exit', { signal })
+  worker.disconnect()
+  await exited
+})
+
 test('closing a peer after Hub disconnect waits for fresh registration', () => {
   const ready = peerPhase('online', 'PTT ready')
   assert.equal(ready, 'ready')
+  const standby = peerPhase(ready, 'PTT standby')
+  assert.equal(standby, 'standby')
+  assert.equal(peerPhase(standby, 'PTT ready'), 'ready')
+  assert.equal(peerPhase(standby, 'peer closed'), 'online')
   assert.equal(peerPhase(ready, 'peer closed'), 'online')
   const disconnected = peerPhase(ready, 'Hub disconnected')
   assert.equal(peerPhase(disconnected, 'peer closed'), 'connecting')

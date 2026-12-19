@@ -1,8 +1,10 @@
 export function peerPhase(current: string, event: unknown): string {
   if (event === 'Hub registered webrtc.ptt.v1') return 'online'
   if (event === 'Hub disconnected') return 'connecting'
-  if (current === 'online' && event === 'PTT ready') return 'ready'
-  if (current === 'ready' && (event === 'Hub session ended' || event === 'peer closed' || event === 'peer failed')) {
+  if ((current === 'online' || current === 'standby') && event === 'PTT ready') return 'ready'
+  if (current === 'ready' && event === 'PTT standby') return 'standby'
+  if ((current === 'ready' || current === 'standby') &&
+      (event === 'Hub session ended' || event === 'peer closed' || event === 'peer failed')) {
     return 'online'
   }
   return current
@@ -61,6 +63,7 @@ const headers={'X-Dock':'${nonce}'}
 const states={
   online:['オンライン','端末の接続を待っています。'],
   ready:['会話可能','端末の「Hold to talk」を長押しして話してください。'],
+  standby:['会話停止中','端末で会話を再開してください。'],
   waiting:['割り当て待ち','Hub の「ランタイム」で端末とエージェントを割り当ててください。'],
   retrying:['再接続中','Hub との通信を確認してください。自動で再接続します。'],
   connecting:['接続中','Hub への接続を待っています。'],
@@ -96,7 +99,10 @@ async function refresh(){
     if(seq!==request)return
     el('offline').textContent=''
     render(state)
-  }catch{el('offline').textContent='PC Dock に接続できません。起動状態を確認し、ページを再読み込みしてください。'}
+  }catch{
+    if(seq!==request)return
+    el('offline').textContent='PC Dock に接続できません。起動状態を確認し、ページを再読み込みしてください。'
+  }
 }
 function clearForm(){
   form.reset()

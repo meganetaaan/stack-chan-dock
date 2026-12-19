@@ -23,17 +23,18 @@ let assigned: string | undefined
 let busy = false
 
 function stop() {
+  if (child?.connected) child.disconnect()
   child?.kill()
   child = undefined
   assigned = undefined
 }
 
-function start(deviceId: string) {
+function start(deviceId: string, token: string) {
   if (assigned === deviceId) return
   stop()
   phase = 'connecting'
   assigned = deviceId
-  const worker = fork(new URL('./hub-ptt.js', import.meta.url), [origin!, deviceId, file, gemma!, ip!])
+  const worker = fork(new URL('./hub-ptt.js', import.meta.url), [origin!, deviceId, '--ipc', gemma!, ip!])
   child = worker
   worker.on('message', event => {
     if (child !== worker) return
@@ -47,6 +48,7 @@ function start(deviceId: string) {
   }
   worker.on('exit', ended)
   worker.on('error', ended)
+  worker.send({ credential: token })
 }
 
 async function hub(path: string, options: RequestInit) {
@@ -66,7 +68,7 @@ async function poll() {
       stop()
       phase = 'revoked'
       credential = ''
-      unlinkSync(file)
+      // Another window may have saved a newer credential while this request was pending.
       return
     }
     if (!response.ok) throw Error()
@@ -78,7 +80,7 @@ async function poll() {
       stop()
       phase = 'waiting'
     } else if (typeof data.deviceId === 'string' && data.deviceId) {
-      start(data.deviceId)
+      start(data.deviceId, token)
     } else throw Error()
   } catch {
     if (token === credential) {
