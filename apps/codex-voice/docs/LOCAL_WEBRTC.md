@@ -28,3 +28,13 @@ node scripts/bench-direct.mjs "$WAV" "$KEYS/gemma.key" direct,batch 5
 ~~~
 
 first は入力終了から PC で最初の合成 PCM が得られるまでのミリ秒数。実機の再生開始までの時間は含まない。通常の USB 起動はそのまま使える。
+
+## Windows で文字起こしを確認する場合
+
+uv を用意し、PowerShell から scripts/asr/setup.ps1 を実行すると、専用の Python 環境と Whisper small の量子化モデルを取得する。機体の鍵と IP は上と同じものを使う。
+
+~~~powershell
+node dist/src/peer/local-ptt.js $LAN_IP "$KEYS/device.key" scripts/asr
+~~~
+
+このモードは認識結果を端末に表示する。末尾に --conversation を追加すると、127.0.0.1 の 18932 番に用意した OpenAI 互換の dock-qwen と会話できる。音声は Irodori 設定があればその設定を使い、なければ Microsoft Haruka Desktop を使う。
