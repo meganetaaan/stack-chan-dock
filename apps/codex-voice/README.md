@@ -326,7 +326,7 @@ export STACKCHAN_IRODORI_URL=http://127.0.0.1:18765
 export STACKCHAN_IRODORI_TOKEN_FILE="$HOME/.config/irodori/dock-key"
 ```
 
-サーバーは `irodori-cpu serve irodori-tts-v5-pdd2 --host 127.0.0.1 --port 18765 --threads 8 --precision int8 --codec-decoder w768-48k --api-key-file "$HOME/.config/irodori/dock-key"` で起動します。先にモデルを常駐させてください。
+サーバーは `irodori-cpu serve irodori-tts-v5-pdd2 --host 127.0.0.1 --port 18765 --threads 8 --precision int8 --codec-decoder w768-48k --add-voice dock=/absolute/path/to/dock.voice.gguf --api-key-file "$HOME/.config/irodori/dock-key"` で起動します。先にモデルを常駐させてください。複数文を同じ声で読み上げるため、許可を得た参照音声または自作の合成音声から作った音声ファイルを、サーバーに `dock` という名前で登録します。
 
 トークンなしでサーバーを起動した場合はトークンファイル指定を省けます。外部ホストには接続せず、HTTPリダイレクトも追いません。URLを設定しない場合は従来どおりです。
 

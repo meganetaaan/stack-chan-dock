@@ -29,14 +29,16 @@ test('Irodori HTTP client preserves odd transport fragments and posts only assis
     const client = configuredIrodori({ STACKCHAN_IRODORI_URL: 'http://127.0.0.1:' + address.port })
     assert.ok(client)
     const buffers: Buffer[] = []
-    for await (const chunk of client('了解です。', new AbortController().signal)) {
+    for await (const chunk of client('了解です。すぐ確認します。', new AbortController().signal)) {
       assert.equal(chunk.sampleRate, 24_000)
       assert.equal(chunk.data.byteLength % 2, 0)
       buffers.push(Buffer.from(chunk.data))
     }
     assert.deepEqual(Buffer.concat(buffers), Buffer.from([0x34, 0x12, 0xff, 0xff]))
-    assert.deepEqual(posted?.input, '了解です。')
+    assert.deepEqual(posted?.input, '了解です。すぐ確認します。')
     assert.equal(posted?.model, 'irodori-tts-v5-pdd2')
+    assert.equal(posted?.voice, 'dock')
+    assert.equal(Object.hasOwn(posted ?? {}, 'voice_caption'), false)
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   }

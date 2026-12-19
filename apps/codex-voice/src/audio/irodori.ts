@@ -22,8 +22,7 @@ export function configuredIrodori(env: NodeJS.ProcessEnv = process.env): Assista
       redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
       body: JSON.stringify({
-        model: 'irodori-tts-v5-pdd2', input: text, voice: 'none',
-        voice_caption: '落ち着いた日本語の声。会話らしく、はっきり話す。',
+        model: 'irodori-tts-v5-pdd2', input: text, voice: 'dock',
         seed: 38, response_format: 'pcm', sample_rate: 24_000,
       }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
