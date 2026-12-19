@@ -1,5 +1,8 @@
 package jp.stackchan.localvoicepoc.realtime
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -15,6 +18,17 @@ class RemotePttTest {
     private fun send(type: String, id: Int, generation: Long = 1L, session: String = "aabbccdd") {
         val command = checkNotNull(PttCommand.parse("ptt.$type", "ptt-$session-$id"))
         ptt.accept(command, 123L, generation)
+    }
+
+    @Test
+    fun sharedButtonEventsFinishOneTurnAndCancelTheNext() {
+        val fixture = checkNotNull(javaClass.classLoader?.getResourceAsStream("ptt-vectors.json"))
+            .bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+        fixture.getValue("events").jsonArray.forEach { event ->
+            val routed = StackChanApplicationEventCodec.route(event.toString()) as RoutedStackChanEvent.Ptt
+            ptt.accept(routed.command, 123L, 1L)
+        }
+        assertEquals(listOf("ptt-a1b2c3d4-1", "finish@123", "ptt-a1b2c3d4-2", "cancel"), actions)
     }
 
     @Test
