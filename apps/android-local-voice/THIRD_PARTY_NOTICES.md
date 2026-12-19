@@ -55,3 +55,7 @@ Pocket TTS 3.3.0 / takuma104 Japanese 6-layer / female_03 uses separately licens
 ## sanoTTS-jp
 
 The optional sanoTTS-jp backend uses pinned source `ayutaz/sanoTTS-jp@3eb73a91acdb8d4bc0cc10c3bc4e670555ce20bc` (MIT), its separately licensed v4 model, NAIST-derived dictionary and OpenJTalk frontend. Full conditions and required v4 attribution are packaged in `app/src/main/assets/sano-notices` and displayed by the app. Model/dictionary bytes are fetched or imported separately and verified against the hashes documented in [docs/SANO.md](docs/SANO.md).
+
+## irodori-cpu Android worker
+
+The optional Android arm64 worker is built from irodori-cpu v0.2.0 (Apache-2.0), with the Android worker-only patch in native/irodori. The native binary statically links Android NDK libc++; the upstream and NDK notices are packaged in app/src/main/assets/irodori. The DeNA PDD2 model (MIT) is imported by the user and is not bundled. The bundled speaker reference comes from a synthetic utterance; see docs/irodori-on-device.md for its provenance.

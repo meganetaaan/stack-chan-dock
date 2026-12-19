@@ -171,7 +171,7 @@ class PocketSynthesizerTest {
         assertFalse(s.copy(pocketBusy=true).canStartModelMutation)
         assertFalse(s.copy(voicevoxBusy=true).canStartModelMutation)
         assertFalse(s.copy(ttsPreviewRunning=true).canStartModelMutation)
-        assertEquals(listOf("PIPER","PIPER2","VOICEVOX","SANO","POCKET","IRODORI"), jp.stackchan.localvoicepoc.voicevox.TtsBackend.entries.map { it.name })
+        assertEquals(listOf("PIPER","PIPER2","VOICEVOX","SANO","POCKET","IRODORI","IRODORI_LOCAL"), jp.stackchan.localvoicepoc.voicevox.TtsBackend.entries.map { it.name })
     }
 
     @Test fun directSpeechCanExceedThirtySecondsAcrossSegments() = runBlocking { fixture { installation ->

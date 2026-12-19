@@ -82,6 +82,7 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
 
     val pocketPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::importPocket) }
     val encoderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::importReferenceEncoder) }
+    val irodoriLocalPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::importIrodoriLocal) }
     val sanoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::importSano) }
 
     StackChanScreen(
@@ -128,6 +129,7 @@ private fun StackChanApp(viewModel: MainViewModel = viewModel()) {
         onAudioModeSelected = viewModel::selectAudioMode,
         onTtsBackendSelected = viewModel::selectTtsBackend,
         onConnectIrodori = viewModel::connectIrodori,
+        onImportIrodoriLocal = { irodoriLocalPicker.launch(arrayOf("application/octet-stream", "*/*")) },
         onPrepareVoicevox = viewModel::prepareVoicevox,
         onPrepareSano = viewModel::prepareSano,
         onPreparePocketPresets = viewModel::preparePocketPresets,

@@ -132,6 +132,7 @@ fun StackChanScreen(
     onAudioModeSelected: (ConversationAudioMode) -> Unit = {},
     onTtsBackendSelected: (TtsBackend) -> Unit = {},
     onConnectIrodori: (String, String) -> Unit = { _, _ -> },
+    onImportIrodoriLocal: () -> Unit = {},
     onPrepareVoicevox: () -> Unit = {},
     onPrepareSano: () -> Unit = {},
     onPreparePocketPresets: () -> Unit = {},
@@ -211,6 +212,7 @@ fun StackChanScreen(
             snackbarHostState = snackbarHostState,
             onTtsBackendSelected = onTtsBackendSelected,
             onConnectIrodori = onConnectIrodori,
+            onImportIrodoriLocal = onImportIrodoriLocal,
             onPrepareVoicevox = onPrepareVoicevox,
             onPrepareSano = onPrepareSano,
             onPreparePocketPresets = onPreparePocketPresets,
@@ -552,6 +554,7 @@ private fun SettingsScreen(
     snackbarHostState: SnackbarHostState,
     onTtsBackendSelected: (TtsBackend) -> Unit,
     onConnectIrodori: (String, String) -> Unit,
+    onImportIrodoriLocal: () -> Unit,
     onPrepareVoicevox: () -> Unit,
     onPrepareSano: () -> Unit,
     onPreparePocketPresets: () -> Unit,
@@ -610,6 +613,12 @@ private fun SettingsScreen(
                     }
                     when (state.ttsBackend) {
                         TtsBackend.IRODORI -> IrodoriSetup(state, onConnectIrodori)
+                        TtsBackend.IRODORI_LOCAL -> {
+                            Text("スマホだけで合成します。最初にDeNA 2ステップのQ8モデル（約1.76 GB）が必要です。")
+                            Button(enabled = state.canStartModelMutation, onClick = onImportIrodoriLocal) {
+                                Text(if (state.irodoriLocalBusy) "準備中" else "Irodoriモデルを取り込む")
+                            }
+                        }
                         TtsBackend.VOICEVOX -> VoicevoxSetup(state, onPrepareVoicevox)
                         TtsBackend.POCKET -> jp.stackchan.localvoicepoc.pocket.PocketSetup(
                             state, onPreparePocket, onPickPocketAsset, onImportReferenceEncoder,
@@ -1265,6 +1274,7 @@ private fun TtsSelector(state: MainUiState, select: (TtsBackend) -> Unit) {
                             TtsBackend.SANO -> state.sanoAvailable
                             TtsBackend.POCKET -> state.pocketAvailable
                             TtsBackend.IRODORI -> true
+                            TtsBackend.IRODORI_LOCAL -> state.irodoriLocalAvailable
                         }
                         val description = when (backend) {
                             TtsBackend.PIPER -> "おすすめの声"
@@ -1273,6 +1283,7 @@ private fun TtsSelector(state: MainUiState, select: (TtsBackend) -> Unit) {
                             TtsBackend.SANO -> "小さなデータで使える日本語音声"
                             TtsBackend.POCKET -> "標準の声と自分の録音・非商用評価用"
                             TtsBackend.IRODORI -> "NucBoxに返答テキストを送って合成"
+                            TtsBackend.IRODORI_LOCAL -> "通信せずスマホで合成"
                         }
                         SettingChoice(
                             title = backend.displayName,

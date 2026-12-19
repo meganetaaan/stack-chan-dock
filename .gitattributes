@@ -1,3 +1,4 @@
 apps/android-local-voice/app/src/main/cpp/sano/** -text
 apps/android-local-voice/app/src/main/assets/pocket-model-manifest.json -text
 apps/android-local-voice/app/src/main/assets/pocket-encoder-manifest.json -text
+apps/android-local-voice/native/irodori/irodori-cpu-v0.2.0-arm64-worker.patch -whitespace

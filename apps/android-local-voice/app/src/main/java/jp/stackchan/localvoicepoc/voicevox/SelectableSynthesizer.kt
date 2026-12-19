@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 enum class TtsBackend(val label: String) {
-    PIPER("Piper 1.13"), PIPER2("Piper 2.0.1"), VOICEVOX("VOICEVOX:ずんだもん"), SANO("sanoTTS"), POCKET("Pocket 日本語"), IRODORI("Irodori（NucBox）");
+    PIPER("Piper 1.13"), PIPER2("Piper 2.0.1"), VOICEVOX("VOICEVOX:ずんだもん"), SANO("sanoTTS"), POCKET("Pocket 日本語"), IRODORI("Irodori（NucBox）"), IRODORI_LOCAL("Irodori（端末内）");
     val isPiper get() = this == PIPER || this == PIPER2
 }
 
@@ -25,6 +25,9 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
     }
     private val irodori = jp.stackchan.localvoicepoc.irodori.IrodoriSynthesizer()
     suspend fun loadIrodori(url: String, token: String) = irodori.load(url, token)
+    private val localIrodori = jp.stackchan.localvoicepoc.irodori.LocalIrodoriSynthesizer(context)
+    internal val irodoriLocalAvailable get() = localIrodori.available
+    internal suspend fun loadLocalIrodori(assets: jp.stackchan.localvoicepoc.irodori.IrodoriLocalAssets) = localIrodori.load(assets)
     val pocketAvailable get() = android.os.Build.VERSION.SDK_INT >= 28 && jp.stackchan.localvoicepoc.BuildConfig.POCKET_RUNTIME_PRESENT
     @Volatile private var selected: SpeechSynthesizer = piper
     val runtimeAvailable get() = piper.runtimeAvailable
@@ -36,7 +39,7 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
     suspend fun select(backend: TtsBackend) = withContext(Dispatchers.IO) {
         cancel()
         selected.close()
-        selected = when (backend) { TtsBackend.PIPER -> piper; TtsBackend.PIPER2 -> piper2; TtsBackend.VOICEVOX -> voicevox; TtsBackend.SANO -> sano; TtsBackend.POCKET -> pocket; TtsBackend.IRODORI -> irodori }
+        selected = when (backend) { TtsBackend.PIPER -> piper; TtsBackend.PIPER2 -> piper2; TtsBackend.VOICEVOX -> voicevox; TtsBackend.SANO -> sano; TtsBackend.POCKET -> pocket; TtsBackend.IRODORI -> irodori; TtsBackend.IRODORI_LOCAL -> localIrodori }
     }
     suspend fun load(installation: PiperInstallation) {
         val engine = selected as? PiperPlusReflectionSynthesizer ?: error("Select a Piper runtime first")
@@ -64,5 +67,5 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
     val diagnosticVoicevox get() = voicevox
     override fun synthesize(text: String) = selected.synthesize(text)
     override fun cancel() = selected.cancel()
-    override fun close() { piper.close(); piper2.close(); voicevox.close(); sano.close(); pocket.close(); irodori.close() }
+    override fun close() { piper.close(); piper2.close(); voicevox.close(); sano.close(); pocket.close(); irodori.close(); localIrodori.close() }
 }
