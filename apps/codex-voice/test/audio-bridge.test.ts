@@ -365,3 +365,73 @@ test('stopping the bridge cancels an in-flight Irodori request', async () => {
   assert.equal(aborted, true)
   assert.deepEqual(device.playbackChunks, [])
 })
+
+
+test('Irodori speaker failure aborts a producer blocked on speaker queue capacity', { timeout: 3_000 }, async () => {
+  const appServer = new FakeAppServer()
+  const session = new FakeRealtimeSession()
+  const chunk = pcmChunk(new Uint8Array(24_000), 24_000)
+  let produced = 0
+  let released = false
+  class BrokenSpeaker extends FakeDevice {
+    override async playAudio(): Promise<void> {
+      await waitUntil(() => produced === 11)
+      throw new Error('speaker credit timed out')
+    }
+  }
+  const bridge = new RealtimeAudioBridge(
+    appServer as unknown as CodexAppServer, new BrokenSpeaker() as unknown as StackChanDevice,
+    undefined, quietLogger, () => session, undefined, undefined,
+    { assistantSpeech: async function* () {
+      try {
+        while (produced < 11) {
+          produced++
+          yield chunk
+        }
+      } finally { released = true }
+    } },
+  )
+  const controller = new AbortController()
+  const running = bridge.run(controller.signal)
+  try {
+    session.emit('audioEnd', { id: 'one', startMilliseconds: 0, endMilliseconds: 20, transcript: 'speak' })
+    await assert.rejects(running, /speaker credit timed out/)
+    assert.equal(released, true)
+  } finally {
+    controller.abort()
+  }
+})
+
+test('Irodori detects a missing media boundary after an audible-free transcript', { timeout: 7_000 }, async () => {
+  const appServer = new FakeAppServer()
+  const session = new FakeRealtimeSession()
+  let synthesisCalls = 0
+  const bridge = new RealtimeAudioBridge(
+    appServer as unknown as CodexAppServer, new RecordingDevice() as unknown as StackChanDevice,
+    undefined, quietLogger, () => session, undefined, undefined,
+    { assistantSpeech: async function* () { synthesisCalls++ } },
+  )
+  const controller = new AbortController()
+  const running = bridge.run(controller.signal)
+  try {
+    const completedTurn = { id: 'previous', startMilliseconds: 0, endMilliseconds: 20, transcript: 'already rendered' }
+    session.emit('audioEndDeclared', completedTurn)
+    session.emit('audioEnd', completedTurn)
+    await waitUntil(() => synthesisCalls === 1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    appServer.emit('notification', {
+      method: 'thread/realtime/transcript/done',
+      params: { threadId: 'thread-1', role: 'assistant', transcript: completedTurn.transcript },
+    })
+    session.emit('audio', pcmChunk(new Uint8Array(1_920), 48_000))
+    appServer.emit('notification', {
+      method: 'thread/realtime/transcript/done',
+      params: { threadId: 'thread-1', role: 'assistant', transcript: 'wait for boundary' },
+    })
+    await assert.rejects(running, /completed the assistant transcript without declaring its RTP media boundary/)
+    assert.equal(synthesisCalls, 1)
+    assert.equal(session.closeCalled, true)
+  } finally {
+    controller.abort()
+  }
+})

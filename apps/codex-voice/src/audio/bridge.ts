@@ -85,6 +85,8 @@ export class RealtimeAudioBridge {
   #playbackQueuedBytes = 0
   #playbackClosing = false
   #assistantTranscriptCompleted = false
+  // The RTP boundary and app-server notification arrive on different channels.
+  #waitingForLateAssistantTranscript = false
   #assistantAudioBoundaryDeclared = false
   #assistantAudioBoundaryCompleted = false
   #assistantAudioBoundaryTurnId: string | undefined
@@ -355,6 +357,10 @@ export class RealtimeAudioBridge {
         sourceQueue.fail(error)
         playbackQueue.fail(error)
         ready.resolve()
+        if (localText !== undefined && !controller.signal.aborted) {
+          controller.abort(error)
+          this.#fail(error)
+        }
       }
       const output = await outputOutcome
       if (!playbackOutcome.ok) throw playbackOutcome.error
@@ -456,7 +462,11 @@ export class RealtimeAudioBridge {
       void this.#setState('recognizing')
       return
     }
-    if (role === 'assistant' && !this.#assistantSpeech) {
+    if (role === 'assistant') {
+      if (this.#assistantSpeech && this.#waitingForLateAssistantTranscript) {
+        this.#waitingForLateAssistantTranscript = false
+        return
+      }
       this.#assistantTranscriptCompleted = true
       if (this.#finishSilentOutputLifecycle()) return
       this.#scheduleOutputLifecycleWatchdog()
@@ -466,6 +476,7 @@ export class RealtimeAudioBridge {
   #handleOutputAudioEndDeclared(turn: RealtimeAudioTurnEnd): void {
     if (this.#assistantSpeech) {
       if (this.#renderedTurns.has(turn.id)) return
+      this.#waitingForLateAssistantTranscript = !this.#assistantTranscriptCompleted
       this.#assistantAudioBoundaryDeclared = true
       this.#clearOutputLifecycleWatchdog()
       return
