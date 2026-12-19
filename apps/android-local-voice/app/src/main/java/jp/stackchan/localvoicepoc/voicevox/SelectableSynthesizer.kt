@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 enum class TtsBackend(val label: String) {
-    PIPER("Piper 1.13"), PIPER2("Piper 2.0.1"), VOICEVOX("VOICEVOX:ずんだもん"), SANO("sanoTTS"), POCKET("Pocket 日本語");
+    PIPER("Piper 1.13"), PIPER2("Piper 2.0.1"), VOICEVOX("VOICEVOX:ずんだもん"), SANO("sanoTTS"), POCKET("Pocket 日本語"), IRODORI("Irodori（NucBox）");
     val isPiper get() = this == PIPER || this == PIPER2
 }
 
@@ -23,6 +23,8 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
         }
         check(!memory.lowMemory && memory.availMem >= 1536L * 1024 * 1024) { "Pocket読み込みには1.5GiB以上の空きメモリが必要です。他のアプリを閉じて再試行してください。" }
     }
+    private val irodori = jp.stackchan.localvoicepoc.irodori.IrodoriSynthesizer()
+    suspend fun loadIrodori(url: String, token: String) = irodori.load(url, token)
     val pocketAvailable get() = android.os.Build.VERSION.SDK_INT >= 28 && jp.stackchan.localvoicepoc.BuildConfig.POCKET_RUNTIME_PRESENT
     @Volatile private var selected: SpeechSynthesizer = piper
     val runtimeAvailable get() = piper.runtimeAvailable
@@ -34,7 +36,7 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
     suspend fun select(backend: TtsBackend) = withContext(Dispatchers.IO) {
         cancel()
         selected.close()
-        selected = when (backend) { TtsBackend.PIPER -> piper; TtsBackend.PIPER2 -> piper2; TtsBackend.VOICEVOX -> voicevox; TtsBackend.SANO -> sano; TtsBackend.POCKET -> pocket }
+        selected = when (backend) { TtsBackend.PIPER -> piper; TtsBackend.PIPER2 -> piper2; TtsBackend.VOICEVOX -> voicevox; TtsBackend.SANO -> sano; TtsBackend.POCKET -> pocket; TtsBackend.IRODORI -> irodori }
     }
     suspend fun load(installation: PiperInstallation) {
         val engine = selected as? PiperPlusReflectionSynthesizer ?: error("Select a Piper runtime first")
@@ -62,5 +64,5 @@ class SelectableSynthesizer(context: Context) : SpeechSynthesizer {
     val diagnosticVoicevox get() = voicevox
     override fun synthesize(text: String) = selected.synthesize(text)
     override fun cancel() = selected.cancel()
-    override fun close() { piper.close(); piper2.close(); voicevox.close(); sano.close(); pocket.close() }
+    override fun close() { piper.close(); piper2.close(); voicevox.close(); sano.close(); pocket.close(); irodori.close() }
 }

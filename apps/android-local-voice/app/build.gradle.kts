@@ -58,6 +58,10 @@ android {
                 applicationIdSuffix = ".sanoeval"
                 versionNameSuffix = "-sano-eval"
                 resValue("string", "app_name", "スタックちゃん")
+            } else if (providers.gradleProperty("irodoriEvaluation").orNull == "true") {
+                applicationIdSuffix = ".irodorieval"
+                versionNameSuffix = "-irodori-eval"
+                resValue("string", "app_name", "StackChan Irodori Eval")
             } else if (voicevoxEvaluation) {
                 applicationIdSuffix = ".voicevoxeval"
                 versionNameSuffix = "-voicevox-eval"

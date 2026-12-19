@@ -290,6 +290,10 @@ The conversation screen now offers explicit smartphone-only or connected-device 
 
 Pocket Japanese is also available as a fifth selectable engine in the private noncommercial evaluation APK. See [Pocket setup, model pins, lifecycle and validation limits](docs/POCKET.md). Existing engines, model files, settings and the evaluation application ID are retained.
 
+## Irodori（NucBox）
+
+[NucBoxで2ステップ版を動かし、Android Dockから使う](docs/irodori-nucbox.md)。
+
 ## sanoTTS
 
 Piper PlusとVOICEVOXに加えてsanoTTS-jpを選択できます。公式モデルと辞書の準備、利用条件、CPU専用JNIのビルド、検証範囲は [docs/SANO.md](docs/SANO.md) を参照してください。

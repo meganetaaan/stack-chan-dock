@@ -155,6 +155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             voskInstalled = vosk.installed,
             voskEnabled = vosk.installed && vosk.enabled,
             selectedGemmaModel = gemmaPreferences.selected(),
+            irodoriUrl = ttsPreferences.getString("irodoriUrl", "").orEmpty(),
             ttsBackend = runCatching { TtsBackend.valueOf(ttsPreferences.getString("backend", "PIPER")!!) }.getOrDefault(TtsBackend.PIPER),
             voicevoxAvailable = synthesizer.voicevoxAvailable,
             sanoAvailable = synthesizer.sanoAvailable,
@@ -375,7 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (backend == TtsBackend.SANO && !current.sanoAvailable) return
         if (backend == TtsBackend.POCKET && !current.pocketAvailable) return
         if (backend == TtsBackend.PIPER2 && !current.piper2Available) return
-        mutableState.update { it.copy(ttsBackend = backend, piperLoaded = false, voicevoxLoaded = false, sanoLoaded = false, pocketLoaded = false,
+        mutableState.update { it.copy(ttsBackend = backend, irodoriLoaded = false, piperLoaded = false, voicevoxLoaded = false, sanoLoaded = false, pocketLoaded = false,
             sanoTermsConfirmationRequired = false, pocketTermsConfirmationRequired = false,
             voicevoxBusy = true, error = null) }
         viewModelScope.launch {
@@ -394,10 +395,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mutableState.update { it.copy(pocketLoaded = true, pocketProgress = ComponentProgress("準備完了", 1f)) }
                 }
                 ttsPreferences.edit { putString("backend", backend.name) }
+                if (backend == TtsBackend.IRODORI && current.irodoriUrl.isNotBlank()) {
+                    loadSavedIrodori()
+                    mutableState.update { it.copy(irodoriLoaded = true) }
+                }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 showError(error)
             } finally { mutableState.update { it.copy(voicevoxBusy = false) } }
+        }
+    }
+
+    private suspend fun loadSavedIrodori() = synthesizer.loadIrodori(
+        ttsPreferences.getString("irodoriUrl", "").orEmpty(),
+        ttsPreferences.getString("irodoriToken", "").orEmpty(),
+    )
+
+    fun connectIrodori(url: String, token: String) {
+        val current = mutableState.value
+        if (!current.canStartModelMutation || current.ttsBackend != TtsBackend.IRODORI) return
+        val endpoint = url.trim()
+        val key = token.trim().ifEmpty {
+            if (endpoint == current.irodoriUrl) ttsPreferences.getString("irodoriToken", "").orEmpty() else ""
+        }
+        mutableState.update { it.copy(voicevoxBusy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                synthesizer.loadIrodori(endpoint, key)
+                ttsPreferences.edit { putString("irodoriUrl", endpoint); putString("irodoriToken", key) }
+                previewIteration = 0
+                mutableState.update { it.copy(irodoriUrl = endpoint, irodoriLoaded = true) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showError(error)
+            } finally {
+                mutableState.update { it.copy(voicevoxBusy = false) }
+            }
         }
     }
 
@@ -633,6 +667,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         TtsBackend.VOICEVOX -> voicevoxStore.current().model
                         TtsBackend.SANO -> sanoStore.current().model
                         TtsBackend.POCKET -> File(pocketStore.current().directory, "flow_lm_main.onnx")
+                        TtsBackend.IRODORI -> return@withContext null
                     }
                     val digest = java.security.MessageDigest.getInstance("SHA-256")
                     model.inputStream().buffered().use { input ->
@@ -645,7 +680,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
                 }
-                timing.value("modelSha256",modelHash)
+                if (modelHash == null) timing.value("ttsModel", "irodori-tts-v5-pdd2") else timing.value("modelSha256", modelHash)
                 timing.value("pssBeforeKiB",android.os.Debug.getPss().toString())
                 timing.value("nativeHeapBeforeBytes",android.os.Debug.getNativeHeapAllocatedSize().toString())
                 if (backend == TtsBackend.POCKET) timing.value("options","cpu/threads=1/FP32/voice=" + (jp.stackchan.localvoicepoc.pocket.PocketPresets.selected(current.pocketVoices.selectedId)?.id ?: "local-reference") + "/seed=0/temperature=0.3/lsdSteps=1")
@@ -1245,6 +1280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 TtsBackend.VOICEVOX -> voicevoxStore.isReady()
                 TtsBackend.SANO -> sanoStore.isReady()
                 TtsBackend.POCKET -> pocketStore.isReady()
+                TtsBackend.IRODORI -> mutableState.value.irodoriUrl.isNotBlank()
             }
         }
         val runtimeReady = when (backend) {
@@ -1253,6 +1289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             TtsBackend.VOICEVOX -> synthesizer.voicevoxAvailable
             TtsBackend.SANO -> synthesizer.sanoAvailable
             TtsBackend.POCKET -> synthesizer.pocketAvailable
+            TtsBackend.IRODORI -> true
         }
         if (
             decideStartupAssets(
@@ -1298,11 +1335,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 startupMessage = "音声を読み込んでいます",
             )
         }
+        var irodoriReady = false
         when (backend) {
             TtsBackend.PIPER, TtsBackend.PIPER2 -> synthesizer.load(piperStore.current())
             TtsBackend.VOICEVOX -> synthesizer.loadVoicevox(voicevoxStore.current())
             TtsBackend.SANO -> synthesizer.loadSano(sanoStore.current())
             TtsBackend.POCKET -> loadPocketWithVoice(pocketStore.current())
+            TtsBackend.IRODORI -> try {
+                loadSavedIrodori()
+                irodoriReady = true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showError(error)
+            }
         }
         val onboarded = appPreferences.isOnboardingComplete()
         mutableState.update {
@@ -1311,13 +1357,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 voicevoxLoaded = backend == TtsBackend.VOICEVOX,
                 sanoLoaded = backend == TtsBackend.SANO,
                 pocketLoaded = backend == TtsBackend.POCKET,
+                irodoriLoaded = irodoriReady,
                 pocketProgress = ComponentProgress("準備完了", 1f),
                 sanoProgress = ComponentProgress("準備完了", 1f),
                 voicevoxProgress = ComponentProgress("準備完了", 1f),
                 piperBusy = false,
                 piperProgress = ComponentProgress("準備完了", 1f),
                 startupStatus = if (onboarded) AppStartupStatus.READY else AppStartupStatus.SETUP_REQUIRED,
-                startupMessage = "会話の準備ができました",
+                startupMessage = if (backend == TtsBackend.IRODORI && !irodoriReady) "Irodoriの接続を確認してください" else "会話の準備ができました",
             )
         }
     }
