@@ -44,3 +44,22 @@ node dist/src/peer/local-ptt.js $LAN_IP "$KEYS/device.key" scripts/asr
 CoreS3 Mod は押下中だけマイクを有効にする。Dock は音声とボタンの到着順のずれを吸収するため、開始前最大 400 ms の受信音声と、終了後の無音判定までの音声を使う。別の送信機を使う場合も、ボタンを離したときは無音に切り替える。キャンセルで応答生成を止めても、すでにローカル推論サーバーに送った音声は取り消せない。
 
 上記の local-ptt は Codex のワークスペースに接続しない。通常の Codex アプリを外部 Hub に接続する場合に限り、STACKCHAN_DOCK_HUB、STACKCHAN_DOCK_DEVICE、STACKCHAN_DOCK_TOKEN に加えて STACKCHAN_DOCK_TRUST_WORKSPACE_PEER=1 が必要。Hub が選んだ機体から音声でワークスペースを操作できるため、接続先と機体の両方を信頼できる場合だけ有効にする。この経路では機体上での承認操作に対応しておらず、承認要求は拒否する。承認が必要な作業には USB 接続を使う。
+
+## Stack-chan Hub にセルフホストの会話ランタイムを登録する
+
+Hub で機体のエージェントに専用のセルフホストノードを割り当てる。ノードの認証情報はリポジトリ外の provider.key に保存する。機体用の鍵と混用しない。Gemma と Irodori は上記と同じ設定で先に起動する。簡易 LAN Hub は起動しない。
+
+~~~powershell
+$env:STACKCHAN_IRODORI_URL = 'http://127.0.0.1:18765'
+$env:STACKCHAN_IRODORI_TOKEN_FILE = "$KEYS/voice.key"
+# プライベート CA を使うときだけ、起動前にその証明書を指定する
+$env:NODE_EXTRA_CA_CERTS = "$KEYS/hub-ca.pem"
+node dist/src/peer/hub-ptt.js $HUB_ORIGIN $DEVICE_ID "$KEYS/provider.key" "$KEYS/gemma.key" $LAN_IP
+~~~
+
+HUB_ORIGIN はパスを含まない HTTPS オリジン、DEVICE_ID は Hub に登録した機体の UUID、LAN_IP は機体から到達可能な PC の現在のプライベート IPv4 アドレス。Node.js でサーバー証明書を検証する。実行中は生成された応答文が端末に表示される。
+
+- 起動時と再接続時に POST /provider/v1/ticket でチケットを取得する。長期認証情報はこの HTTPS 要求の Authorization ヘッダーだけに使う。
+- WSS /provider/v1/dock に使い切りのチケットで接続する。接続 URL のクエリはログに残さない。登録する capability は webrtc.ptt.v1、同時セッション数は 1。Hub registered が表示されてから機体を接続する。
+- Hub が仲介するのは接続制御と SDP。音声はプライベート IPv4 の UDP host 候補を使う WebRTC で機体と直接交換する。クラウド推論や TURN への自動切り替えはない。PTT ready と decoded Opus がそろったら会話を試す。
+- セッション終了時は待ち受けに戻る。10 秒ごとに ping を送り、35 秒間 pong が届かない場合は接続を破棄して再登録する。接続が失われたセッションは再利用しない。終了は Ctrl+C。
