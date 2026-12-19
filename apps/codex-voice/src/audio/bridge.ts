@@ -1,4 +1,5 @@
-import { AsyncQueue, Deferred, abortError } from '../async.js'
+import { AsyncQueue, Deferred, abortError, delay } from '../async.js'
+import type { AssistantSpeech } from './irodori.js'
 import type { CodexAppServer } from '../codex/app-server.js'
 import { isRecord } from '../codex/app-server.js'
 import type { RpcNotification } from '../codex/rpc.js'
@@ -22,6 +23,7 @@ const OUTPUT_PREBUFFER_MILLISECONDS = 240
 const OUTPUT_PREBUFFER_BYTES =
   (REALTIME_SAMPLE_RATE * 2 * OUTPUT_PREBUFFER_MILLISECONDS) / 1_000
 const MIN_AUDIBLE_PCM_RMS = 128
+const RECENT_RENDERED_TURNS = 64
 const OUTPUT_AUDIO_LIFECYCLE_WATCHDOG_MS = 5_000
 
 export type AudioBridgeLogger = {
@@ -48,6 +50,7 @@ export type RealtimeAudioStateSink = (state: RealtimeAudioState) => Promise<void
 export type RealtimeAudioOutputOptions = {
   voiceEffect?: VoiceEffect
   transform?: PcmAudioTransform
+  assistantSpeech?: AssistantSpeech
 }
 
 const defaultSessionFactory: RealtimeAudioSessionFactory = (appServer, voice, prompt) =>
@@ -66,6 +69,9 @@ export class RealtimeAudioBridge {
   readonly #stateSink: RealtimeAudioStateSink
   readonly #outputTransform: PcmAudioTransform
   readonly #failure = new Deferred<never>()
+  readonly #assistantSpeech: AssistantSpeech | undefined
+  readonly #renderedTurns = new Set<string>()
+  #suppressMicrophone = false
   #session: RealtimeAudioSession | undefined
   #running = false
   #micController: AbortController | undefined
@@ -102,6 +108,7 @@ export class RealtimeAudioBridge {
     this.#logger = logger
     this.#sessionFactory = sessionFactory
     this.#stateSink = stateSink
+    this.#assistantSpeech = outputOptions.assistantSpeech
     this.#outputTransform =
       outputOptions.transform ??
       createVoiceOutputTransform(outputOptions.voiceEffect)
@@ -148,6 +155,7 @@ export class RealtimeAudioBridge {
       ])
     } finally {
       this.#running = false
+      this.#resetAssistantOutputLifecycle()
       this.#appServer.off('notification', onNotification)
       session.off('audio', onSessionAudio)
       session.off('audioEndDeclared', onSessionAudioEndDeclared)
@@ -192,7 +200,7 @@ export class RealtimeAudioBridge {
       if (chunk.sampleRate !== 16_000 || chunk.channels !== 1 || chunk.format !== 's16le') {
         throw new Error('CoreS3 microphone format changed unexpectedly')
       }
-      this.#session?.sendMicrophoneAudio(chunk)
+      if (!this.#suppressMicrophone) this.#session?.sendMicrophoneAudio(chunk)
     }
   }
 
@@ -243,6 +251,18 @@ export class RealtimeAudioBridge {
     try {
       this.#validateOutputAudio(chunk)
       const audible = isAudiblePcm16(chunk.data)
+      if (this.#assistantSpeech) {
+        if (audible) {
+          this.#suppressMicrophone = true
+          if (!this.#assistantAudioBoundaryDeclared) {
+            this.#clearOutputLifecycleWatchdog()
+            this.#outputLifecycleWatchdog = setTimeout(() => {
+              this.#fail(new Error('Codex output stopped without declaring its RTP media boundary'))
+            }, OUTPUT_AUDIO_LIFECYCLE_WATCHDOG_MS)
+          }
+        }
+        return
+      }
       if (!audible && !this.#playbackSourceQueue) return
       if (this.#playbackClosing) return
       if (!this.#playbackSourceQueue) this.#beginPlayback()
@@ -282,7 +302,7 @@ export class RealtimeAudioBridge {
     }
   }
 
-  #beginPlayback(): void {
+  #beginPlayback(localText?: string): void {
     if (this.#playbackTask) {
       this.#fail(new Error('Codex emitted a second audio response before the previous playback finished'))
       return
@@ -306,6 +326,7 @@ export class RealtimeAudioBridge {
       playbackQueue,
       ready,
       controller.signal,
+      localText,
     ).then(
       () => ({ ok: true }) as const,
       (error: unknown) => {
@@ -361,14 +382,18 @@ export class RealtimeAudioBridge {
     playbackQueue: AsyncQueue<PcmChunk>,
     ready: Deferred<void>,
     signal: AbortSignal,
+    localText?: string,
   ): Promise<void> {
     try {
       for await (const chunk of this.#outputTransform(
-        this.#consumeSourceQueue(sourceQueue),
+        localText !== undefined ? this.#localOutput(localText, signal) : this.#consumeSourceQueue(sourceQueue),
         signal,
       )) {
         this.#validateTransformedAudio(chunk)
         if (chunk.data.byteLength === 0) continue
+        if (localText !== undefined) {
+          while (this.#playbackQueuedBytes + chunk.data.byteLength > MAX_OUTPUT_QUEUE_BYTES) await delay(20, signal)
+        }
         if (this.#playbackQueuedBytes + chunk.data.byteLength > MAX_OUTPUT_QUEUE_BYTES) {
           throw new Error('Codex output audio exceeded the five-second speaker queue')
         }
@@ -379,6 +404,14 @@ export class RealtimeAudioBridge {
       playbackQueue.close()
     } finally {
       ready.resolve()
+    }
+  }
+
+  async *#localOutput(text: string, signal: AbortSignal): AsyncGenerator<PcmChunk> {
+    try {
+      for await (const chunk of this.#assistantSpeech!(text, signal)) yield chunk
+    } catch {
+      if (!signal.aborted) this.#logger.warn('Irodori synthesis failed; upstream speech was not replayed')
     }
   }
 
@@ -419,11 +452,11 @@ export class RealtimeAudioBridge {
       // The data channel can overtake both ordered app-server transcript
       // notifications. Preserve an observed assistant boundary until the
       // following assistant transcript consumes it.
-      if (!this.#assistantAudioBoundaryDeclared) this.#resetAssistantOutputLifecycle()
+      if (!this.#assistantSpeech && !this.#assistantAudioBoundaryDeclared) this.#resetAssistantOutputLifecycle()
       void this.#setState('recognizing')
       return
     }
-    if (role === 'assistant') {
+    if (role === 'assistant' && !this.#assistantSpeech) {
       this.#assistantTranscriptCompleted = true
       if (this.#finishSilentOutputLifecycle()) return
       this.#scheduleOutputLifecycleWatchdog()
@@ -431,12 +464,34 @@ export class RealtimeAudioBridge {
   }
 
   #handleOutputAudioEndDeclared(turn: RealtimeAudioTurnEnd): void {
+    if (this.#assistantSpeech) {
+      if (this.#renderedTurns.has(turn.id)) return
+      this.#assistantAudioBoundaryDeclared = true
+      this.#clearOutputLifecycleWatchdog()
+      return
+    }
     this.#recordAssistantAudioBoundary(turn)
     this.#assistantAudioBoundaryDeclared = true
     this.#clearOutputLifecycleWatchdog()
   }
 
   #handleOutputAudioEnd(turn: RealtimeAudioTurnEnd): void {
+    if (this.#assistantSpeech) {
+      if (this.#renderedTurns.has(turn.id)) return
+      this.#clearOutputLifecycleWatchdog()
+      this.#renderedTurns.add(turn.id)
+      if (this.#renderedTurns.size > RECENT_RENDERED_TURNS) {
+        const oldest = this.#renderedTurns.values().next().value
+        if (oldest !== undefined) this.#renderedTurns.delete(oldest)
+      }
+      const text = turn.transcript.trim()
+      if (!text || this.#playbackTask || !this.#running || this.#terminalError) {
+        if (!this.#playbackTask) this.#resetAssistantOutputLifecycle()
+        return
+      }
+      this.#beginPlayback(text)
+      return
+    }
     this.#recordAssistantAudioBoundary(turn)
     this.#assistantAudioBoundaryDeclared = true
     this.#assistantAudioBoundaryCompleted = true
@@ -477,6 +532,7 @@ export class RealtimeAudioBridge {
   }
 
   #resetAssistantOutputLifecycle(): void {
+    this.#suppressMicrophone = false
     this.#assistantTranscriptCompleted = false
     this.#assistantAudioBoundaryDeclared = false
     this.#assistantAudioBoundaryCompleted = false

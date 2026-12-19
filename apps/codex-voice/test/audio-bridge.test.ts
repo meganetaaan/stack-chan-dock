@@ -301,3 +301,67 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
     await new Promise<void>((resolve) => setTimeout(resolve, 5))
   }
 }
+
+
+test('Irodori reads only the matched completed assistant turn, not RTP or duplicate notifications', async () => {
+  const appServer = new FakeAppServer()
+  const device = new RecordingDevice()
+  const session = new FakeRealtimeSession()
+  const transcript: string[] = []
+  const bridge = new RealtimeAudioBridge(
+    appServer as unknown as CodexAppServer, device as unknown as StackChanDevice,
+    undefined, quietLogger, () => session, undefined, undefined,
+    { assistantSpeech: async function* (text) {
+      transcript.push(text)
+      yield pcmChunk(encodePcm16Le(new Int16Array(4_800).fill(7_000)), 24_000)
+    } },
+  )
+  const controller = new AbortController()
+  const running = bridge.run(controller.signal)
+  try {
+    session.emit('audio', pcmChunk(encodePcm16Le(new Int16Array(9_600).fill(2_000)), 48_000))
+    const turn = { id: 'one', startMilliseconds: 0, endMilliseconds: 200, transcript: 'Irodori only' }
+    appServer.emit('notification', {
+      method: 'thread/realtime/transcript/done',
+      params: { threadId: 'thread-1', role: 'user', transcript: 'private input' },
+    })
+    session.emit('audioEndDeclared', turn)
+    assert.deepEqual(transcript, [])
+    session.emit('audioEnd', turn)
+    session.emit('audioEnd', turn)
+    await waitUntil(() => device.playbackChunks.length > 0)
+    assert.deepEqual(transcript, ['Irodori only'])
+    assert.ok(device.playbackChunks.every((chunk) => decodePcm16Le(chunk.data)[0] === 7_000))
+  } finally {
+    controller.abort(new Error('Irodori test finished'))
+    await assert.rejects(running, /Irodori test finished/)
+  }
+})
+
+test('stopping the bridge cancels an in-flight Irodori request', async () => {
+  const appServer = new FakeAppServer()
+  const device = new RecordingDevice()
+  const session = new FakeRealtimeSession()
+  let started = false
+  let aborted = false
+  const bridge = new RealtimeAudioBridge(
+    appServer as unknown as CodexAppServer, device as unknown as StackChanDevice,
+    undefined, quietLogger, () => session, undefined, undefined,
+    { assistantSpeech: async function* (_text, signal) {
+      started = true
+      await new Promise<void>((resolve) => {
+        const stop = () => { aborted = true; resolve() }
+        if (signal.aborted) stop()
+        else signal.addEventListener('abort', stop, { once: true })
+      })
+    } },
+  )
+  const controller = new AbortController()
+  const running = bridge.run(controller.signal)
+  session.emit('audioEnd', { id: 'one', startMilliseconds: 0, endMilliseconds: 20, transcript: 'stop me' })
+  await waitUntil(() => started)
+  controller.abort(new Error('Irodori stopped'))
+  await assert.rejects(running, /Irodori stopped/)
+  assert.equal(aborted, true)
+  assert.deepEqual(device.playbackChunks, [])
+})

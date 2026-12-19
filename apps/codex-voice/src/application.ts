@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks'
 import { delay } from './async.js'
 import { ApprovalManager } from './approval/manager.js'
+import { configuredIrodori } from './audio/irodori.js'
 import { assertVoiceEffectAvailable } from './audio/voice-effect.js'
 import { CodexAppServer } from './codex/app-server.js'
 import {
@@ -30,6 +31,7 @@ export type ApplicationOptions = ApplicationRunOptions & {
 
 export async function runApplication(options: ApplicationOptions, signal: AbortSignal): Promise<void> {
   await assertVoiceEffectAvailable(options.workspace.session.voiceEffect)
+  const assistantSpeech = configuredIrodori()
   let threadId: string | undefined
   const usbBackoff = new ExponentialRetryBackoff()
 
@@ -52,6 +54,7 @@ export async function runApplication(options: ApplicationOptions, signal: AbortS
         device,
         options.workspace.session.voice,
         {
+          ...(assistantSpeech ? { assistantSpeech } : {}),
           realtimePrompt: options.workspace.realtimePrompt,
           ...(options.workspace.session.voiceEffect
             ? { voiceEffect: options.workspace.session.voiceEffect }
