@@ -38,3 +38,9 @@ node dist/src/peer/local-ptt.js $LAN_IP "$KEYS/device.key" scripts/asr
 ~~~
 
 このモードは認識結果を端末に表示する。末尾に --conversation を追加すると、127.0.0.1 の 18932 番に用意した OpenAI 互換の dock-qwen と会話できる。音声は Irodori 設定があればその設定を使い、なければ Microsoft Haruka Desktop を使う。
+
+## 接続範囲
+
+CoreS3 Mod は押下中だけマイクを有効にする。Dock は音声とボタンの到着順のずれを吸収するため、開始前最大 400 ms の受信音声と、終了後の無音判定までの音声を使う。別の送信機を使う場合も、ボタンを離したときは無音に切り替える。キャンセルで応答生成を止めても、すでにローカル推論サーバーに送った音声は取り消せない。
+
+上記の local-ptt は Codex のワークスペースに接続しない。通常の Codex アプリを外部 Hub に接続する場合に限り、STACKCHAN_DOCK_HUB、STACKCHAN_DOCK_DEVICE、STACKCHAN_DOCK_TOKEN に加えて STACKCHAN_DOCK_TRUST_WORKSPACE_PEER=1 が必要。Hub が選んだ機体から音声でワークスペースを操作できるため、接続先と機体の両方を信頼できる場合だけ有効にする。この経路では機体上での承認操作に対応しておらず、承認要求は拒否する。承認が必要な作業には USB 接続を使う。

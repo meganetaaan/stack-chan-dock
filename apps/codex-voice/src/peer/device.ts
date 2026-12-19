@@ -342,8 +342,13 @@ export class PeerDevice implements StackChanDevice {
   async notifyApprovalResolved(): Promise<void> {}
   async notifyApprovalSuspended(): Promise<void> {}
 
-  async close(): Promise<void> {
-    if (this.#state === 'closed') return
+  #closing: Promise<void> | undefined
+
+  close(): Promise<void> {
+    return this.#closing ??= this.#teardown()
+  }
+
+  async #teardown(): Promise<void> {
     this.#state = 'closed'
     this.#closed.resolve(undefined)
     this.#requests.clear()

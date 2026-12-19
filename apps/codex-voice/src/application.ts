@@ -35,6 +35,10 @@ export async function runApplication(options: ApplicationOptions, signal: AbortS
   const assistantSpeech = configuredIrodori()
   const url = process.env.STACKCHAN_DOCK_HUB
   if (url !== undefined) {
+    if (process.env.STACKCHAN_DOCK_TRUST_WORKSPACE_PEER !== '1') {
+      throw new NonRetryableError('configuration',
+        'Hub peers can control this Codex workspace. Set STACKCHAN_DOCK_TRUST_WORKSPACE_PEER=1 only for a trusted Hub and device.')
+    }
     const { listenForPeer } = await import('./peer/hub.js')
     const mode = process.env.STACKCHAN_DOCK_MODE ?? 'ptt'
     if (mode !== 'auto' && mode !== 'ptt') throw new Error('Invalid STACKCHAN_DOCK_MODE')

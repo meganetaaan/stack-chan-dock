@@ -34,7 +34,7 @@ test('authenticated registration survives session end and reconnects after socke
     assert.deepEqual(await receive(socket), { type: 'register', deviceId })
     for (const sessionId of ['a', 'b']) {
       const route = { deviceId, sessionId }
-      socket.send(JSON.stringify({ ...route, type: 'offer', deviceId: 'wrong', sdp: 'v=0' }))
+      socket.send(JSON.stringify({ ...route, type: 'offer', deviceId: 'wrong', sessionId: 'foreign', sdp: 'v=0' }))
       socket.send(JSON.stringify({ ...route, type: 'offer', sdp: 'v=0' }))
       assert.deepEqual(await receive(socket), { ...route, type: 'answer', sdp: 'answer-sdp' })
       socket.send(JSON.stringify({ ...route, type: 'end' }))

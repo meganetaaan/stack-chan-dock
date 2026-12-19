@@ -106,3 +106,19 @@ test('PTT separates no speech from missing packets, cancellation and disconnect'
   assert.ok(!press('start', 5))
   assert.equal(turns.length, 0)
 })
+
+test('concurrent close callers wait for the same transport teardown', async () => {
+  let finish!: () => void
+  const teardown = new Promise<void>(resolve => { finish = resolve })
+  let calls = 0
+  const device = new PeerDevice({
+    mode: 'ptt', send() {}, async play() {},
+    async close() { calls++; await teardown },
+  })
+  const first = device.close()
+  const second = device.close()
+  assert.equal(first, second)
+  finish()
+  await Promise.all([first, second])
+  assert.equal(calls, 1)
+})

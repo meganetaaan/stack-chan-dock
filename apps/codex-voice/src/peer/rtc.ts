@@ -26,6 +26,7 @@ export async function answerPeer(
     throw new Error('Expected one bidirectional Opus track and one data channel transport')
   }
 
+  const payloadType = opusPayloadTypeFromSdp(audio)
   const encoder = await createWebRtcOpusEncoder()
   const decoder = await OpusRtpAudioDecoder.create().catch(error => {
     encoder.free()
@@ -40,7 +41,6 @@ export async function answerPeer(
     codecs: { audio: [useOPUS({ channels: 2 })] },
   })
   const track = new MediaStreamTrack({ kind: 'audio' })
-  const payloadType = opusPayloadTypeFromSdp(audio)
   let channel: RTCDataChannel | undefined
   let sent: Deferred<void> | undefined
   let closed = false
@@ -174,6 +174,7 @@ export async function answerPeer(
     const sdp = options.address ? peer.localDescription.sdp.split('\r\n')
       .filter(line => !line.startsWith('a=candidate:') || line.split(' ')[4] === options.address)
       .join('\r\n') : peer.localDescription.sdp
+    if (opusPayloadTypeFromSdp(sdp) !== payloadType) throw new Error('Unexpected Opus payload in answer')
     return { sdp, device }
   } catch (error) {
     await device.close()
