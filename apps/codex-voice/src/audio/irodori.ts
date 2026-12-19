@@ -3,7 +3,10 @@ import type { PcmChunk } from '../types.js'
 
 export type AssistantSpeech = (text: string, signal: AbortSignal) => AsyncIterable<PcmChunk>
 
-export function configuredIrodori(env: NodeJS.ProcessEnv = process.env): AssistantSpeech | undefined {
+export function configuredIrodori(
+  env: NodeJS.ProcessEnv = process.env,
+  inactivityMs = 20_000,
+): AssistantSpeech | undefined {
   const raw = env.STACKCHAN_IRODORI_URL
   if (!raw) return undefined
   const url = new URL(raw)
@@ -17,7 +20,17 @@ export function configuredIrodori(env: NodeJS.ProcessEnv = process.env): Assista
   if (tokenFile && (!token || /[^!-~]/.test(token))) throw new Error('Invalid Irodori token file')
   const speechUrl = new URL('/v1/audio/speech', url)
   return async function* (text, signal) {
-    const response = await fetch(speechUrl, {
+    const stall = new AbortController()
+    const transportSignal = AbortSignal.any([signal, stall.signal])
+    async function awaitTransport<T>(operation: () => Promise<T>): Promise<T> {
+      const timer = setTimeout(() => stall.abort(new Error('Irodori transport stalled')), inactivityMs)
+      try {
+        return await operation()
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    const response = await awaitTransport(() => fetch(speechUrl, {
       method: 'POST',
       redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
@@ -25,8 +38,8 @@ export function configuredIrodori(env: NodeJS.ProcessEnv = process.env): Assista
         model: 'irodori-tts-v5-pdd2', input: text, voice: 'dock',
         seed: 38, response_format: 'pcm', sample_rate: 24_000,
       }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-    })
+      signal: transportSignal,
+    }))
     if (!response.ok || !response.body || response.headers.get('x-sample-rate') !== '24000' ||
       response.headers.get('content-type')?.split(';')[0] !== 'audio/pcm') {
       await response.body?.cancel()
@@ -37,7 +50,7 @@ export function configuredIrodori(env: NodeJS.ProcessEnv = process.env): Assista
     let received = false
     try {
       while (true) {
-        const { done, value } = await reader.read()
+        const { done, value } = await awaitTransport(() => reader.read())
         if (done) break
         const bytes = Buffer.concat([tail, value])
         const even = bytes.length - bytes.length % 2

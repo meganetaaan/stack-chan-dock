@@ -43,3 +43,48 @@ test('Irodori HTTP client preserves odd transport fragments and posts only assis
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   }
 })
+
+test('Irodori does not time out while the speaker applies backpressure', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'X-Sample-Rate': '24000', 'Content-Type': 'audio/pcm' })
+    response.end(Buffer.alloc(8_192, 0x42))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const client = configuredIrodori({ STACKCHAN_IRODORI_URL: 'http://127.0.0.1:' + address.port }, 250)
+    assert.ok(client)
+    let sampleBytes = 0
+    for await (const chunk of client('了解です。', new AbortController().signal)) {
+      sampleBytes += chunk.data.byteLength
+      await new Promise<void>((resolve) => setTimeout(resolve, 350))
+    }
+    assert.equal(sampleBytes, 8_192)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  }
+})
+
+test('Irodori times out when the server stops sending PCM', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'X-Sample-Rate': '24000', 'Content-Type': 'audio/pcm' })
+    response.write(Buffer.from([1, 0]))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const client = configuredIrodori({ STACKCHAN_IRODORI_URL: 'http://127.0.0.1:' + address.port }, 250)
+    assert.ok(client)
+    let sampleBytes = 0
+    await assert.rejects(async () => {
+      for await (const chunk of client('了解です。', new AbortController().signal)) sampleBytes += chunk.data.byteLength
+    }, /Irodori transport stalled/)
+    assert.equal(sampleBytes, 2)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  }
+})
