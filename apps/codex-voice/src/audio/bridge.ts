@@ -86,7 +86,7 @@ export class RealtimeAudioBridge {
   #playbackClosing = false
   #assistantTranscriptCompleted = false
   // The RTP boundary and app-server notification arrive on different channels.
-  #waitingForLateAssistantTranscript = false
+  #lateAssistantTranscript: string | undefined
   #assistantAudioBoundaryDeclared = false
   #assistantAudioBoundaryCompleted = false
   #assistantAudioBoundaryTurnId: string | undefined
@@ -398,6 +398,9 @@ export class RealtimeAudioBridge {
         this.#validateTransformedAudio(chunk)
         if (chunk.data.byteLength === 0) continue
         if (localText !== undefined) {
+          if (chunk.data.byteLength > MAX_OUTPUT_QUEUE_BYTES) {
+            throw new Error('Irodori output chunk exceeded the five-second speaker queue')
+          }
           while (this.#playbackQueuedBytes + chunk.data.byteLength > MAX_OUTPUT_QUEUE_BYTES) await delay(20, signal)
         }
         if (this.#playbackQueuedBytes + chunk.data.byteLength > MAX_OUTPUT_QUEUE_BYTES) {
@@ -463,10 +466,10 @@ export class RealtimeAudioBridge {
       return
     }
     if (role === 'assistant') {
-      if (this.#assistantSpeech && this.#waitingForLateAssistantTranscript) {
-        this.#waitingForLateAssistantTranscript = false
-        return
-      }
+      const lateTranscript = this.#lateAssistantTranscript
+      this.#lateAssistantTranscript = undefined
+      if (lateTranscript !== undefined && typeof params.text === 'string' &&
+        params.text.trim() === lateTranscript) return
       this.#assistantTranscriptCompleted = true
       if (this.#finishSilentOutputLifecycle()) return
       this.#scheduleOutputLifecycleWatchdog()
@@ -476,7 +479,7 @@ export class RealtimeAudioBridge {
   #handleOutputAudioEndDeclared(turn: RealtimeAudioTurnEnd): void {
     if (this.#assistantSpeech) {
       if (this.#renderedTurns.has(turn.id)) return
-      this.#waitingForLateAssistantTranscript = !this.#assistantTranscriptCompleted
+      this.#lateAssistantTranscript = this.#assistantTranscriptCompleted ? undefined : turn.transcript.trim()
       this.#assistantAudioBoundaryDeclared = true
       this.#clearOutputLifecycleWatchdog()
       return
