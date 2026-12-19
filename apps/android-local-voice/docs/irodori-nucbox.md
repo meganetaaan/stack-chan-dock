@@ -6,10 +6,13 @@ Android Dockの音声設定で「Irodori（NucBox）」を選ぶと、返答テ�
 
 評価で使った [irodori-cpu v0.2.0](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.0) と、DeNAのIrodori v5 PDD 2-stepのQ8モデルを使います。モデルは約1.76 GBです。配布ファイルのチェックサムを確認し、同じモデルを別の場所に重複ダウンロードしないでください。
 
-WSLで、ランタイムと既存モデルを指定します。アクセストークンは端末で生成し、読み取り権限を限定したファイルに1行で保存してください。リポジトリには置きません。
+WSLで、ランタイムと既存モデルを指定します。アクセストークンは端末で生成し、読み取り権限を限定したファイルに1行で保存してください。リポジトリには置きません。自分の録音、同意を得た録音、または合成音声を使って `dock.voice.gguf` を作ります。複数文でも声を保てるよう、Dockは `dock` という名前の登録済み音声を使います。
 
 ```sh
-bash scripts/serve-irodori.sh /absolute/path/to/irodori-cpu /absolute/path/to/model-cache "$HOME/.config/irodori/dock-key"
+export SPEECH_MODEL_DIR=/absolute/path/to/model-cache
+/path/to/irodori-cpu voice --model irodori-tts-v5-pdd2 reference.wav /absolute/path/to/dock.voice.gguf
+bash scripts/serve-irodori.sh /path/to/irodori-cpu "$SPEECH_MODEL_DIR" \
+  "$HOME/.config/irodori/dock-key" /absolute/path/to/dock.voice.gguf
 ```
 
 スマホから利用する場合は、スマホが信頼する証明書のある**既存の非公開HTTPSプロキシ**で、そのポートに接続できるようにします。平文のポートをLANやインターネットには公開しません。プロキシは `Authorization` と `X-Sample-Rate` を通し、音声データをバッファせず中継してください。テスト用のAndroidエミュレータでは、ホスト側のローカルサービスへ到達できる場合に限り `http://10.0.2.2:18765` も使えます。

@@ -22,7 +22,9 @@ class IrodoriTransportTest {
         server.createContext("/v1/models/$IRODORI_MODEL") { exchange ->
             exchange.use {
                 val status = if (it.requestHeaders.getFirst("Authorization") == "Bearer test-token") 200 else 401
-                it.sendResponseHeaders(status, -1)
+                val body = """{"voices":["none","dock"]}""".toByteArray()
+                it.sendResponseHeaders(status, if (status == 200) body.size.toLong() else -1L)
+                if (status == 200) it.responseBody.write(body)
             }
         }
         val posted = AtomicReference<JsonObject>()
@@ -51,10 +53,12 @@ class IrodoriTransportTest {
                 assertFalse(synth.isLoaded)
                 synth.load(url, "test-token")
                 assertTrue(synth.isLoaded)
-                val chunks = synth.synthesize("了解です。").toList()
+                val chunks = synth.synthesize("了解です。いま確認します。").toList()
                 assertTrue(chunks.all { it.sampleRate == 24000 })
                 assertEquals(listOf<Short>(0x1234, -1), chunks.flatMap { it.samples.toList() })
-                assertEquals("了解です。", posted.get().getValue("input").jsonPrimitive.content)
+                assertEquals("了解です。いま確認します。", posted.get().getValue("input").jsonPrimitive.content)
+                assertEquals(IRODORI_VOICE, posted.get().getValue("voice").jsonPrimitive.content)
+                assertFalse(posted.get().containsKey("voice_caption"))
                 assertEquals(IRODORI_MODEL, posted.get().getValue("model").jsonPrimitive.content)
             }
         } finally {

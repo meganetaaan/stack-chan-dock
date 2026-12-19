@@ -13,10 +13,15 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 internal const val IRODORI_MODEL = "irodori-tts-v5-pdd2"
+internal const val IRODORI_VOICE = "dock"
 
 internal class IrodoriEndpoint(raw: String, private val token: String) {
     private val base = runCatching { URI(raw.trim()) }.getOrNull() ?: error("IrodoriのURLを確認してください")
@@ -52,6 +57,12 @@ internal class IrodoriSynthesizer : SpeechSynthesizer {
         val probe = candidate.open("/v1/models/$IRODORI_MODEL")
         try {
             check(probe.responseCode == 200) { "Irodoriのモデルを確認できません（HTTP ${probe.responseCode}）" }
+            val voices = probe.inputStream.bufferedReader().use { input ->
+                Json.parseToJsonElement(input.readText()).jsonObject["voices"]?.jsonArray
+            }
+            check(voices?.any { it.jsonPrimitive.content == IRODORI_VOICE } == true) {
+                "Irodoriサーバーに dock の声を登録してください"
+            }
             endpoint = candidate
         } finally {
             probe.disconnect()
@@ -66,8 +77,7 @@ internal class IrodoriSynthesizer : SpeechSynthesizer {
                 val body = buildJsonObject {
                     put("model", IRODORI_MODEL)
                     put("input", text)
-                    put("voice", "none")
-                    put("voice_caption", "落ち着いた日本語の声。会話らしく、はっきり話す。")
+                    put("voice", IRODORI_VOICE)
                     put("seed", 38)
                     put("response_format", "pcm")
                     put("sample_rate", 24000)
