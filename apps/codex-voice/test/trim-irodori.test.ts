@@ -15,3 +15,13 @@ test('Irodori keeps pauses and soft speech, trims only the trailing quiet frames
     assert.deepEqual(Buffer.concat(chunks), input === quiet ? input : input.subarray(0, -14 * 960))
   }
 })
+
+test('a long quiet tail still loses its last two seconds', async () => {
+  const speech = trimIrodoriEnd(async function* () {
+    yield pcmChunk(Buffer.alloc(960, 12), 24000)
+    yield pcmChunk(Buffer.alloc(960 * 150), 24000)
+  })
+  let bytes = 0
+  for await (const chunk of speech('', new AbortController().signal)) bytes += chunk.data.length
+  assert.equal(bytes, 51 * 960)
+})

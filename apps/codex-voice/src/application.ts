@@ -31,6 +31,8 @@ export type ApplicationOptions = ApplicationRunOptions & {
 }
 
 export async function runApplication(options: ApplicationOptions, signal: AbortSignal): Promise<void> {
+  await assertVoiceEffectAvailable(options.workspace.session.voiceEffect)
+  const assistantSpeech = configuredIrodori()
   const url = process.env.STACKCHAN_DOCK_HUB
   if (url !== undefined) {
     const { listenForPeer } = await import('./peer/hub.js')
@@ -40,18 +42,18 @@ export async function runApplication(options: ApplicationOptions, signal: AbortS
       url, mode,
       token: process.env.STACKCHAN_DOCK_TOKEN ?? '',
       deviceId: process.env.STACKCHAN_DOCK_DEVICE ?? '',
-    }, signal, (peer, session) => runDevice(options, session, peer))
+    }, signal, (peer, session) => runDevice(options, session, signal, assistantSpeech, peer))
   }
-  return runDevice(options, signal)
+  return runDevice(options, signal, signal, assistantSpeech)
 }
 
 async function runDevice(
   options: ApplicationOptions,
   signal: AbortSignal,
+  shutdown: AbortSignal,
+  assistantSpeech: ReturnType<typeof configuredIrodori>,
   peer?: StackChanDevice,
 ): Promise<void> {
-  await assertVoiceEffectAvailable(options.workspace.session.voiceEffect)
-  const assistantSpeech = configuredIrodori()
   let threadId: string | undefined
   const usbBackoff = new ExponentialRetryBackoff()
 
@@ -188,7 +190,7 @@ async function runDevice(
             appServer.off('notification', onTaskNotification)
           }
           if (approvalManager) {
-            if (signal.aborted || terminalFailure) await approvalManager.declineAll()
+            if (shutdown.aborted || terminalFailure) await approvalManager.declineAll()
             else await approvalManager.suspendDeviceViews()
             approvalManager.unbindDevice(device)
           }

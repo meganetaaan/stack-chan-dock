@@ -62,13 +62,16 @@ export function createLanHub(deviceId: string, deviceToken: string, dockToken: s
     if (req.headers.authorization !== 'Bearer ' + deviceToken) return res.writeHead(401).end()
     const address = req.socket.remoteAddress
     if (!address || !isIPv4(address)) return res.writeHead(403).end()
-    let sdp = ''
+    const chunks: Buffer[] = []
+    let size = 0
     try {
       for await (const bytes of req) {
-        sdp += bytes.toString()
-        if (sdp.length > 65536) return res.writeHead(413).end()
+        size += bytes.length
+        if (size > 65536) return res.writeHead(413).end()
+        chunks.push(bytes)
       }
     } catch { return res.destroy() }
+    let sdp = Buffer.concat(chunks).toString('utf8')
     if (!sdp.startsWith('v=0') || sdp.includes('\0')) return res.writeHead(400).end()
     // Only forward direct UDP candidates at the address that submitted the offer.
     sdp = sdp.split(/\r?\n/).filter(line => {
@@ -79,6 +82,8 @@ export function createLanHub(deviceId: string, deviceToken: string, dockToken: s
     if (!dock || dock.readyState !== WebSocket.OPEN) return res.writeHead(503).end()
     if (pending) return res.writeHead(409).end()
     const id = randomUUID()
+    const offer = JSON.stringify({ type: 'offer', deviceId, sessionId: id, sdp })
+    if (Buffer.byteLength(offer) > 128 * 1024) return res.writeHead(413).end()
     function cancel() {
       if (pending?.id !== id) return
       dock?.send(JSON.stringify({ type: 'end', deviceId, sessionId: id }))
@@ -86,7 +91,7 @@ export function createLanHub(deviceId: string, deviceToken: string, dockToken: s
     }
     pending = { id, response: res, timer: setTimeout(cancel, 15000) }
     res.once('close', cancel)
-    dock.send(JSON.stringify({ type: 'offer', deviceId, sessionId: id, sdp }))
+    dock.send(offer)
   })
   return {
     signaling, control,

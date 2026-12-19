@@ -1,3 +1,4 @@
+import { retryDisposition } from '../retry-policy.js'
 import WebSocket from 'ws'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { StackChanDevice } from '../types.js'
@@ -38,6 +39,7 @@ export async function listenForPeer(
     const send = (message: object) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
     }
+    let fatal: { error: unknown } | undefined
     let active: { id: string, controller: AbortController, done: Promise<void> } | undefined
     socket.on('open', () => send({ type: 'register', deviceId: config.deviceId }))
     socket.on('error', stop)
@@ -70,7 +72,13 @@ export async function listenForPeer(
           if (controller.signal.aborted) return
           send({ ...route, type: 'answer', sdp: response.sdp })
           void device.closed.then(() => controller.abort(), () => controller.abort())
-          await run(device, controller.signal)
+          try {
+            await run(device, controller.signal)
+          } catch (error) {
+            if (retryDisposition(error) !== 'stop') throw error
+            fatal = { error }
+            socket.terminate()
+          }
         } finally {
           clearTimeout(timer)
           controller.abort()
@@ -86,6 +94,7 @@ export async function listenForPeer(
     signal.removeEventListener('abort', stop)
     active?.controller.abort()
     await active?.done
+    if (fatal) throw fatal.error
     if (!signal.aborted) await sleep(1000, undefined, { signal }).catch(() => {})
   }
 }

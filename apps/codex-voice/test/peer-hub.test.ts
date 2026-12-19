@@ -45,3 +45,26 @@ test('authenticated registration survives session end and reconnects after socke
   controller.abort()
   await listening
 })
+
+test('terminal application failures reach the caller after closing the peer', { timeout: 5000 }, async t => {
+  const { NonRetryableError } = await import('../src/retry-policy.js')
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const address = server.address()
+  assert(address && typeof address === 'object')
+  let closed = false
+  const listening = listenForPeer({
+    url: 'ws://127.0.0.1:' + address.port, deviceId: 'fixture', mode: 'ptt', token: 'sample',
+  }, t.signal, async () => {
+    throw new NonRetryableError('configuration', 'invalid voice configuration')
+  }, async () => ({
+    sdp: 'answer-sdp',
+    device: new PeerDevice({ mode: 'ptt', send() {}, async close() { closed = true }, async play() {} }),
+  }))
+  const [socket] = await once(server, 'connection')
+  await once(socket, 'message')
+  socket.send(JSON.stringify({ type: 'offer', deviceId: 'fixture', sessionId: 'a', sdp: 'v=0' }))
+  await assert.rejects(listening, /invalid voice configuration/)
+  assert.equal(closed, true)
+})

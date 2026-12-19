@@ -231,7 +231,7 @@ export class PeerDevice implements StackChanDevice {
     }
     const at = this.#now()
     const turn = this.#turn
-    if (turn.phase === 'finalizing' || (turn.phase === 'standby' && at < this.#discardUntil)) return
+    if (turn.phase === 'finalizing' || at < this.#discardUntil) return
     const data = Buffer.from(chunk.data)
     let energy = 0
     for (let i = 0; i < data.length; i += 2) energy += data.readInt16LE(i) ** 2

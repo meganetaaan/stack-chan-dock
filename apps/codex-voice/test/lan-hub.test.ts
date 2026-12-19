@@ -35,6 +35,12 @@ test('LAN hub authenticates both sides, binds answers to sessions and excludes f
   const receive = async () => JSON.parse((await once(dock, 'message'))[0].toString())
   send('register')
   assert.equal((await receive()).type, 'registered')
+  for (const large of ['あ'.repeat(24000), '\u0001'.repeat(32000)]) {
+    const res = await fetch(url, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + deviceKey }, body: 'v=0\r\ns=' + large,
+    })
+    assert.equal(res.status, 413)
+  }
   const response = offer()
   const request = await receive()
   assert.match(request.sdp, /127\.0\.0\.1/)

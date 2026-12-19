@@ -23,7 +23,7 @@ export function gemmaInput(key: string, signal: AbortSignal, log: (event: string
   let finished = false
   let sentBytes = 0
   let answer = ''
-  const timeout = setTimeout(() => close('Gemma timeout'), 90000)
+  let timeout = setTimeout(() => close('Gemma recording timeout'), 121000)
   const cancel = () => close('Cancelled')
   signal.addEventListener('abort', cancel, { once: true })
 
@@ -106,7 +106,9 @@ export function gemmaInput(key: string, signal: AbortSignal, log: (event: string
       flush()
     },
     commit() {
-      if (!finished) {
+      if (!finished && phase !== 'closed') {
+        clearTimeout(timeout)
+        timeout = setTimeout(() => close('Gemma response timeout'), 90000)
         log('Gemma bytes before commit ' + sentBytes)
         finished = true
         flush()

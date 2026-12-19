@@ -42,7 +42,7 @@ async function setup(services: TurnServices) {
     now += 220
     device.receivePcm(pcmChunk(Buffer.alloc(7040), 16000))
   }
-  return { speak, press, played, idle, async close() { await device.close(); await done } }
+  return { speak, press, played, idle, advance(ms: number) { now += ms }, async close() { await device.close(); await done } }
 }
 
 test('only committed turns go to the model and its reply reaches the speaker once', { timeout: 4000 }, async () => {
@@ -60,6 +60,7 @@ test('only committed turns go to the model and its reply reaches the speaker onc
   })
   assert(session.press('start', 1))
   assert(session.press('cancel', 1))
+  session.advance(400) // allow cancelled audio to drain
   session.speak(2)
   assert(!session.press('finish', 2))
   assert(!session.press('start', 3))
@@ -106,6 +107,7 @@ test('direct audio is appended during recording, committed once after drain and 
   assert(session.press('start', 1))
   assert(session.press('cancel', 1))
   assert.deepEqual(events, ['cancel'])
+  session.advance(400) // allow cancelled audio to drain
   session.speak(2)
   assert(!session.press('finish', 2))
   await session.idle.promise

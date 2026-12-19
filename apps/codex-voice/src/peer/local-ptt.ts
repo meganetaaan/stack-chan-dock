@@ -12,11 +12,13 @@ import { createLanHub } from './lan-hub.js'
 import { listenForPeer } from './hub.js'
 import { answerPeer } from './rtc.js'
 
-const [address, keyFile, asrDir] = process.argv.slice(2)
+const [address, keyFile, asrDir, mode, ...extra] = process.argv.slice(2)
 if (!address || !isIPv4(address) || !/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.0\.0\.1$)/.test(address)
-    || !keyFile || !asrDir) throw new Error('local-ptt <LAN IPv4> <device token file> <ASR directory>')
-const direct = process.argv[5] === '--gemma'
-const converse = direct || process.argv[5] === '--conversation'
+    || !keyFile || !asrDir || extra.length || (mode !== undefined && mode !== '--conversation' && mode !== '--gemma')) {
+  throw new Error('local-ptt <LAN IPv4> <device token file> (<ASR directory> [--conversation] | <Gemma key file> --gemma)')
+}
+const direct = mode === '--gemma'
+const converse = direct || mode === '--conversation'
 const speech = converse ? configuredIrodori() : undefined
 const key = direct ? readFileSync(asrDir, 'utf8').trim() : ''
 if (direct && (!key || !speech)) throw new Error('Direct mode requires a local Gemma key and Irodori')

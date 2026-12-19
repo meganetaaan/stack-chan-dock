@@ -6,8 +6,28 @@ import { localRecognition, localReply, haruka } from '../dist/src/conversation/l
 
 const [wav, keyFile, routes = 'direct', repeats = '1', asrDir] = process.argv.slice(2)
 const file = readFileSync(wav)
-if (file.readUInt16LE(22) !== 1 || file.readUInt32LE(24) !== 16000 || file.readUInt16LE(34) !== 16) throw Error('Expected mono 16 kHz PCM16')
-const pcm = file.subarray(file.indexOf('data') + 8)
+function readPcm(wav) {
+  const tag = offset => wav.toString('ascii', offset, offset + 4)
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw Error('Expected RIFF WAVE')
+  const end = wav.readUInt32LE(4) + 8
+  if (end > wav.length) throw Error('Truncated WAV')
+  let format, data
+  for (let i = 12; i + 8 <= end;) {
+    const size = wav.readUInt32LE(i + 4)
+    const start = i + 8
+    if (start + size > end) throw Error('Truncated WAV chunk')
+    if (tag(i) === 'fmt ') format = wav.subarray(start, start + size)
+    if (tag(i) === 'data') data = wav.subarray(start, start + size)
+    i = start + size + (size & 1)
+  }
+  if (!format || format.length < 16 || format.readUInt16LE(0) !== 1 ||
+      format.readUInt16LE(2) !== 1 || format.readUInt32LE(4) !== 16000 ||
+      format.readUInt16LE(14) !== 16 || !data?.length || data.length % 2) {
+    throw Error('Expected mono 16 kHz PCM16')
+  }
+  return data
+}
+const pcm = readPcm(file)
 const key = readFileSync(keyFile, 'utf8').trim()
 const voice = configuredIrodori()
 if (!voice) throw Error('Missing Irodori configuration')

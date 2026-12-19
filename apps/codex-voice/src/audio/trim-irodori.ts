@@ -25,10 +25,8 @@ export function trimIrodoriEnd(speak: AssistantSpeech): AssistantSpeech {
           keep--
         } else {
           quiet.push(frame)
-          if (quiet.length > 100) {
-            while (quiet.length) yield pcmChunk(quiet.shift()!, 24000)
-            keep = Infinity
-          }
+          // Bound lookahead to two seconds without flushing the entire tail.
+          if (quiet.length > 100) yield pcmChunk(quiet.shift()!, 24000)
         }
       }
       rest = bytes.subarray(i)

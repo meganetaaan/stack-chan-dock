@@ -89,6 +89,7 @@ test('PTT separates no speech from missing packets, cancellation and disconnect'
   press('cancel')
   frame(20, 3)
   press('start', 2)
+  frame(20, 8) // late voiced packet from the cancelled turn
   press('finish', 2)
   frame(400)
   assert.equal(sent.at(-1)?.data.status, 'no-speech')
