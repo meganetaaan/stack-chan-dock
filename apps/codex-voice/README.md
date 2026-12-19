@@ -315,3 +315,19 @@ USB wire contractは[`contracts/usb-cdc-v2`](../../contracts/usb-cdc-v2/README.m
 
 常駐サービス、頭上スワイプ、状態表示は実装済みです。
 表情およびモーションのツール化は[`docs/ROADMAP.md`](docs/ROADMAP.md)の未実装項目にまとめています。
+
+
+## Irodori（NucBox、試験オプション）
+
+通常はこれまでどおりCodexの音声で再生します。DeNAの2ステップ版を試すには、同じPC上で [irodori-cpu v0.2.0](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.0) のサーバー をループバックだけに起動し、Dock起動コマンドの環境に次を設定します。
+
+```bash
+export STACKCHAN_IRODORI_URL=http://127.0.0.1:18765
+export STACKCHAN_IRODORI_TOKEN_FILE="$HOME/.config/irodori/dock-key"
+```
+
+サーバーは `irodori-cpu serve irodori-tts-v5-pdd2 --host 127.0.0.1 --port 18765 --threads 8 --precision int8 --codec-decoder w768-48k --add-voice dock=/absolute/path/to/dock.voice.gguf --api-key-file "$HOME/.config/irodori/dock-key"` で起動します。先にモデルを常駐させてください。複数文を同じ声で読み上げるため、許可を得た参照音声または自作の合成音声から作った音声ファイルを、サーバーに `dock` という名前で登録します。
+
+トークンなしでサーバーを起動した場合はトークンファイル指定を省けます。外部ホストには接続せず、HTTPリダイレクトも追いません。URLを設定しない場合は従来どおりです。
+
+Codex WebRTCの音声生成は上流では残りますが、その音声はスピーカーに送らず、同じターンの終了が確認できた後に、確定済みの返答テキストだけをIrodoriへ渡します。マイクやユーザーの文字起こしはIrodoriには渡しません。上流の返答音声が始まってから読み上げが終わるまでは、Codexへのマイク入力も一時的に止めます。読み上げ中に声で割り込むことはできません。通常版は上流音声を途中から再生するため、このオプションは読み上げの声を変更するもので、会話速度の改善を保証しません。Irodoriで失敗したターンはCodexの音声を二重に再生せず、次のターンで再試行できます。

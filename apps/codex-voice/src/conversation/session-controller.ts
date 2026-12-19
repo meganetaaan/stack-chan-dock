@@ -5,6 +5,7 @@ import {
   type RealtimeAudioState,
   type RealtimeAudioStateSink,
 } from '../audio/bridge.js'
+import type { AssistantSpeech } from '../audio/irodori.js'
 import type { VoiceEffect } from '../audio/voice-effect.js'
 import {
   type ConversationChimeKind,
@@ -45,6 +46,7 @@ export type ConversationSessionControllerOptions = {
   feedback?: ConversationChimePlayer
   realtimePrompt?: string
   voiceEffect?: VoiceEffect
+  assistantSpeech?: AssistantSpeech
 }
 
 type Attachment = {
@@ -93,6 +95,7 @@ export class ConversationSessionController {
           onStateChanged,
           options.realtimePrompt,
           {
+            ...(options.assistantSpeech ? { assistantSpeech: options.assistantSpeech } : {}),
             ...(options.voiceEffect ? { voiceEffect: options.voiceEffect } : {}),
           },
         ))
